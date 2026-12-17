@@ -1,0 +1,78 @@
+name: Config Files MCP
+version: "0.4.3"
+slug: config_files_mcp
+description: Lets Claude read files in /config through a remote MCP connector, and write YAML into a few allowed folders when you approve it. Deny list for secrets. Also runs the Threat Board vulnerability watch.
+url: https://github.com/rehartr/ha-config-mcp
+arch:
+  - aarch64
+  - amd64
+init: false
+startup: application
+boot: auto
+ports:
+  8099/tcp: null
+ports_description:
+  8099/tcp: Optional direct port. Not needed with the bridge integration (Nabu Casa).
+homeassistant_api: true
+map:
+  - type: homeassistant_config
+    read_only: false
+options:
+  public_url: ""
+  password: ""
+  max_file_kb: 1024
+  deny_patterns:
+    - secrets.yaml
+    - .storage
+    - .cloud
+    - .ssh
+    - .git
+    - .env
+    - "*.db"
+    - "*.db-shm"
+    - "*.db-wal"
+    - "*.sqlite*"
+    - "*.pem"
+    - "*.key"
+    - "*.p12"
+    - "*.pfx"
+    - "id_rsa*"
+    - "id_ed25519*"
+    - "id_ecdsa*"
+  allowed_redirect_hosts:
+    - claude.ai
+    - localhost
+    - 127.0.0.1
+  log_level: info
+  write_enabled: true
+  write_dirs:
+    - packages
+    - automations
+    - dashboards
+  write_extensions:
+    - .yaml
+    - .yml
+  backup_dir: .config_files_mcp_backups
+  threat_board_enabled: true
+  threat_board_interval_hours: 6
+  threat_board_nvd_api_key: ""
+  threat_board_inventory_file: dashboards/threat_board_inventory.yaml
+schema:
+  public_url: url
+  password: password
+  max_file_kb: int(16,10240)
+  deny_patterns:
+    - str
+  allowed_redirect_hosts:
+    - str
+  log_level: list(debug|info|warning|error)
+  write_enabled: bool?
+  write_dirs:
+    - str?
+  write_extensions:
+    - str?
+  backup_dir: str?
+  threat_board_enabled: bool?
+  threat_board_interval_hours: int(1,48)?
+  threat_board_nvd_api_key: password?
+  threat_board_inventory_file: str?

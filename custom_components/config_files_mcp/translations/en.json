@@ -1,0 +1,19 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Config Files MCP bridge",
+        "description": "Forwards /api/config_files_mcp on your Home Assistant URL (including Nabu Casa) to the Config Files MCP app. Start the app first. Leave the URL as it is unless the app's Info page shows a different hostname.",
+        "data": {
+          "app_url": "App URL"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Couldn't reach the app. Is it started? Check the hostname on the app's Info page."
+    },
+    "abort": {
+      "single_instance_allowed": "Already set up."
+    }
+  }
+}

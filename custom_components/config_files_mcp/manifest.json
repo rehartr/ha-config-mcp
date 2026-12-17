@@ -1,0 +1,13 @@
+{
+  "domain": "config_files_mcp",
+  "name": "Config Files MCP bridge",
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": ["http"],
+  "documentation": "https://github.com/rehartr/ha-config-mcp",
+  "integration_type": "service",
+  "iot_class": "local_polling",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}
