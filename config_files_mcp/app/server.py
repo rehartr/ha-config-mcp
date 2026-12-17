@@ -133,7 +133,7 @@ def build(settings: dict):
         instructions=READ_INSTRUCTIONS
         + (WRITE_NOTE.format(dirs=", ".join(d + "/" for d in writer.write_dirs), backup=writer.backup_rel)
            if writer else READ_ONLY_NOTE),
-        version="0.4.4",
+        version="0.4.5",
         auth_server_provider=provider,
         auth=AuthSettings(
             issuer_url=public_url,

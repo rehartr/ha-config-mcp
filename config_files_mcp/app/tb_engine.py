@@ -567,6 +567,9 @@ class ThreatBoard:
                     new_kev.append({"name": it["name"], "id": c["id"]})
             it["cves"] = keep[:25]
             it["more"] = max(0, len(keep) - 25)
+            # The rest as compact "bucket:id" so the dashboard can still list them (k/n/h/m)
+            it["xids"] = [("k" if c["kev"] else "n" if c.get("note") else "h" if c["sev"] in ("CRITICAL", "HIGH", "CHECK")
+                           else "m") + ":" + c["id"] for c in keep[25:300]]
             if it.get("status") not in ("unknown", "nofeed"):
                 it["status"] = "kev" if any(c["kev"] for c in keep) else "open" if keep else "clear"
             # On the newest release: green. What's left has no fix yet, so there's nothing to do.
@@ -617,7 +620,7 @@ class ThreatBoard:
     def _slim(i: dict) -> dict:
         keep = ("key", "name", "cat", "group", "room", "version", "src", "status", "cves", "more",
                 "note", "best_effort", "model", "confirmed", "latest", "lead", "eol", "manual", "find", "settable",
-                "confirmable", "conf_at")
+                "confirmable", "conf_at", "xids")
         out = {k: i[k] for k in keep if i.get(k) not in (None, "", [], False)}
         out["short"] = _short(i["name"])
         return out

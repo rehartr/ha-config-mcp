@@ -212,3 +212,6 @@ from a UniFi device tracker with "ecowitt" in its name, or set it in the invento
 `firmware_check: {Ecowitt GW3000B: 192.168.x.y}` (an IP or a device_tracker entity id).
 Devices with no firmware feed at all (e.g. Sofabaton hubs, Tesla Powerwall) get a CONFIRM LATEST
 button: after you check the vendor's app, the row stays green for 30 days or until its version changes.
+
+**0.4.5:** Each item also lists the CVE ids beyond the first 25 (`xids`, "bucket:id"), so the
+dashboard's tile lists and CVE pop-ups can show every one.

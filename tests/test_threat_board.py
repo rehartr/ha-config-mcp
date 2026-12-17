@@ -229,3 +229,14 @@ def test_ecowitt_and_confirm_latest(tmp_path):
     assert got["Sofabaton Theater X2 hub"]["status"] == "current" and got["Sofabaton Theater X2 hub"]["conf_at"]
     tb.confirms["s"]["version"] = "8"  # hub updated since: confirmation no longer counts
     assert asyncio.run(run("0"))["Sofabaton Theater X2 hub"]["status"] == "nofeed"
+
+
+def test_extra_ids_listed(tmp_path):
+    import asyncio
+    tb = _tb(tmp_path, [])
+    it = {"key": "x", "name": "X", "cat": "software", "status": "open", "version": "1",
+          "cves": [{"id": f"CVE-2026-{n}", "kev": n == 30, "sev": "HIGH" if n % 2 else "LOW", "fixed": "2"}
+                   for n in range(40)]}
+    asyncio.run(tb._publish([it]))
+    assert len(it["cves"]) == 25 and it["more"] == 15 and len(it["xids"]) == 15
+    assert "k:CVE-2026-30" in it["xids"] and "h:CVE-2026-31" in it["xids"] and "m:CVE-2026-32" in it["xids"]
