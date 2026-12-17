@@ -1,5 +1,5 @@
 name: Config Files MCP
-version: "0.4.3"
+version: "0.4.4"
 slug: config_files_mcp
 description: Lets Claude read files in /config through a remote MCP connector, and write YAML into a few allowed folders when you approve it. Deny list for secrets. Also runs the Threat Board vulnerability watch.
 url: https://github.com/rehartr/ha-config-mcp

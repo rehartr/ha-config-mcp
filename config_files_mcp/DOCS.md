@@ -205,3 +205,10 @@ and checked like HomePods.
 Apple releases from the Mac Admins SOFA feed; the Pi when no Debian security updates wait).
 Anything still listed on it has no fix yet. The Pi is checked as Debian: the CVEs its waiting
 security updates fix (OSV Debian data). SET VERSION works for devices HA can't read (Powerwall).
+
+**0.4.4:** Ecowitt gateways: the app asks the gateway's local API whether newer firmware exists
+(it checks Ecowitt's servers itself), so an up-to-date gateway shows green. The gateway's IP comes
+from a UniFi device tracker with "ecowitt" in its name, or set it in the inventory file:
+`firmware_check: {Ecowitt GW3000B: 192.168.x.y}` (an IP or a device_tracker entity id).
+Devices with no firmware feed at all (e.g. Sofabaton hubs, Tesla Powerwall) get a CONFIRM LATEST
+button: after you check the vendor's app, the row stays green for 30 days or until its version changes.

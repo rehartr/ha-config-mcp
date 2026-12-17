@@ -176,3 +176,56 @@ def test_pi_report_security_updates(tmp_path):
     asyncio.run(go())
     assert tb.apt["pkgs"] == [["openssl", "3.5.1-1", "3.5.4-1~deb13u2"]]
     assert tb.versions["manual:raspberry_pi_pi_os"]["version"] == "Debian 13.5 (trixie)"
+
+
+def test_ecowitt_and_confirm_latest(tmp_path):
+    import asyncio
+    tb = _tb(tmp_path, [
+        {"id": "e", "identifiers": [["ecowitt", "x"]], "manufacturer": "Ecowitt", "model": "GW3000B",
+         "name": "GW3000B", "sw_version": "160"},
+        {"id": "s", "identifiers": [["sofabaton_x1s", "y"]], "manufacturer": "Sofabaton", "model": "X2",
+         "name": "Theater X2 hub", "sw_version": "9"},
+    ])
+    tb._states = [{"entity_id": "device_tracker.ecowitt_weather_gateway", "attributes": {"ip": "192.0.2.20"}}]
+
+    class Resp:
+        def __init__(self, d):
+            self.d = d
+
+        def json(self):
+            return self.d
+
+    class Client:
+        def __init__(self, new):
+            self.new = new
+
+        async def get(self, url, timeout=0):
+            assert url.startswith("http://192.0.2.20/")
+            if url.endswith("get_version"):
+                return Resp({"version": "Version: GW3000B_V1.6.0"})
+            return Resp({"newVersion": self.new, "curr_msg": "New Version:V1.6.2\r\n- fixes"})
+
+    async def run(new):
+        items = tb.inventory()
+        for it in items:
+            await tb._check(Client(new), it, {}, 1e9)
+        await tb._publish(items)
+        return {i["name"]: i for i in items}
+
+    got = asyncio.run(run("0"))
+    eco, sb = got["Ecowitt GW3000B"], got["Sofabaton Theater X2 hub"]
+    assert eco["version"] == "V1.6.0" and eco["status"] == "current" and not eco.get("confirmable")
+    assert sb["status"] == "nofeed" and sb["confirmable"]
+    assert asyncio.run(run("1"))["Ecowitt GW3000B"]["latest"] == "V1.6.2"
+
+    async def confirm():
+        async def nosweep(**k):
+            return {}
+        tb.sweep = nosweep
+        await tb.handle({"action": "confirm_latest", "item": "s"})
+    asyncio.run(confirm())
+    del tb.sweep
+    got = asyncio.run(run("0"))
+    assert got["Sofabaton Theater X2 hub"]["status"] == "current" and got["Sofabaton Theater X2 hub"]["conf_at"]
+    tb.confirms["s"]["version"] = "8"  # hub updated since: confirmation no longer counts
+    assert asyncio.run(run("0"))["Sofabaton Theater X2 hub"]["status"] == "nofeed"

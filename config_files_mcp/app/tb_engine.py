@@ -177,6 +177,8 @@ def classify(dev: dict) -> dict | None:
         if man == "SMLIGHT":  # "core: v3.4.8 / zigbee: 20261212" -> "v3.4.8 · zb 20261212"
             item["version"] = re.sub(r"core:\s*", "", ver).replace(" / zigbee: ", " · zb ")
         grp = {"group": "Sofabaton hubs"} if man == "Sofabaton" else {}
+        if man == "Ecowitt":
+            grp["fwcheck"] = "ecowitt"  # the gateway itself knows if newer firmware exists
         if man == "Tesla":
             grp["find"] = FIND["tesla"]
         return {**item, **grp, "cat": "hubs", "profile": "none", "model": model, "name": _brand(man, model, name)}
@@ -203,6 +205,9 @@ class ThreatBoard:
         self._last_report = -1e9
         self.apt = self._load("apt.json", None)        # Pi's waiting Debian security updates
         self.apple: dict = {}                          # current Apple OS releases (SOFA)
+        self.confirms = self._load("confirms.json", {})  # "on the latest firmware", confirmed by hand
+        self._states: list = []
+        self._fw_hosts: dict = {}
 
     # ------------------------------------------------------------ storage
     def _load(self, name: str, default):
@@ -231,7 +236,8 @@ class ThreatBoard:
                 r = await c.get("http://supervisor/core/api/states", headers={"Authorization": f"Bearer {self.token}"})
                 r.raise_for_status()
             out = {}
-            for st in r.json():
+            self._states = r.json()
+            for st in self._states:
                 dev = dev_of.get(st["entity_id"])
                 a = st.get("attributes") or {}
                 if dev and a.get("installed_version"):
@@ -253,6 +259,7 @@ class ThreatBoard:
         if mp.exists():
             manual = yaml.safe_load(mp.read_text()) or {}
         hide = {h.lower() for h in manual.get("hide", []) or []}
+        self._fw_hosts = {str(k).lower(): str(v) for k, v in (manual.get("firmware_check") or {}).items()}
         rename = {str(k).lower(): str(v) for k, v in (manual.get("rename") or {}).items()}
         items = []
         for dev in reg["data"]["devices"]:
@@ -301,7 +308,26 @@ class ThreatBoard:
                 "room": m.get("room", ""), "group": m.get("group"), "src": src, "manual": True,
                 "confirmed": confirmed, "note": m.get("note", ""), "find": find,
             })
+        self._apply_confirms(items)
         return items
+
+    def _apply_confirms(self, items: list[dict]) -> None:
+        """You checked the vendor's app and it says no update: green for 30 days, or until
+        the version changes (then the confirmation no longer applies)."""
+        now = datetime.now()
+        for it in items:
+            c = self.confirms.get(it["key"])
+            if not c or not it.get("version") or c.get("version") != it["version"]:
+                continue
+            try:
+                age = (now - datetime.fromisoformat(c["at"])).days
+            except (KeyError, ValueError):
+                continue
+            if age <= 30:
+                it["uptodate"] = True
+                it["conf_at"] = c["at"][:10]
+                it["note"] = (it.get("note", "") + f" You confirmed this is the latest firmware on {c['at'][:10]}; "
+                              "confirm again after 30 days.").strip()
 
     def _network_only_homepods(self, devices, items, areas, hide, rename) -> list[dict]:
         """HomePods UniFi sees on the network that aren't in HA's Apple TV integration.
@@ -355,6 +381,8 @@ class ThreatBoard:
         gh = it.get("slug") in APPS
         has_feed = bool(prof.get("osv") or prof.get("nvd") or gh)
         self._apple_current(it, raw)
+        if it.get("fwcheck") == "ecowitt":
+            await self._ecowitt_firmware(client, it)
         if it["profile"] == "debian" and raw:
             await self._check_debian(client, it)
             return
@@ -453,6 +481,46 @@ class ThreatBoard:
         else:
             it["latest"] = newest
 
+    def _host_for(self, it: dict) -> str:
+        """IP for a device HA only hears from: inventory firmware_check entry (IP or
+        device_tracker), else a UniFi tracker named like the device."""
+        want = self._fw_hosts.get(it["name"].lower(), "")
+        if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", want):
+            return want
+        brand = it["name"].split()[0].lower()
+        for st in self._states:
+            eid = st.get("entity_id", "")
+            if not eid.startswith("device_tracker."):
+                continue
+            a = st.get("attributes") or {}
+            if (want and eid == want) or (not want and brand in (eid + " " + str(a.get("friendly_name", ""))).lower()):
+                ip = str(a.get("ip") or "")
+                if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip):
+                    return ip
+        return ""
+
+    async def _ecowitt_firmware(self, client, it: dict) -> None:
+        """Ecowitt gateways check Ecowitt's servers themselves; their local API says
+        whether newer firmware exists (get_device_info: newVersion, curr_msg)."""
+        ip = self._host_for(it)
+        if not ip:
+            return
+        try:
+            ver = (await client.get(f"http://{ip}/get_version", timeout=10)).json()
+            info = (await client.get(f"http://{ip}/get_device_info", timeout=10)).json()
+        except (httpx.HTTPError, ValueError) as e:
+            log.info("Ecowitt firmware check at %s failed: %s", ip, e)
+            return
+        m = re.search(r"V(\d+(?:\.\d+)+)", str(ver.get("version", "")))
+        if m:
+            it["version"] = "V" + m.group(1)
+        if str(info.get("newVersion", "0")) == "1":
+            nv = re.search(r"New Version:\s*V?([0-9.]+)", str(info.get("curr_msg", "")), re.I)
+            it["latest"] = "V" + nv.group(1) if nv else "newer firmware"
+            it["how"] = "WS View Plus / Ecowitt app > the gateway > Firmware upgrade"
+        elif m:
+            it["uptodate"] = True
+
     async def _check_debian(self, client, it: dict) -> None:
         """Pi OS: list the CVEs fixed by Debian security updates that are waiting on the Pi.
         No waiting security updates = up to date."""
@@ -504,6 +572,9 @@ class ThreatBoard:
             # On the newest release: green. What's left has no fix yet, so there's nothing to do.
             raw = re.sub(r"^\D+", "", it.get("version") or "")
             fixable = any(c.get("fixed") and (c.get("src") == "Debian" or vcmp(c["fixed"], raw) > 0) for c in keep)
+            if it.get("status") == "nofeed" and it.get("version") and (it.get("conf_at") or not it.get("uptodate")) \
+                    and not it.get("latest"):
+                it["confirmable"] = True  # nothing online says what's newest: you can confirm it
             if it.get("uptodate") and it.get("version") and it.get("status") != "unknown" and not fixable:
                 it["status"] = "current"
                 for c in keep:
@@ -545,7 +616,8 @@ class ThreatBoard:
     @staticmethod
     def _slim(i: dict) -> dict:
         keep = ("key", "name", "cat", "group", "room", "version", "src", "status", "cves", "more",
-                "note", "best_effort", "model", "confirmed", "latest", "lead", "eol", "manual", "find", "settable")
+                "note", "best_effort", "model", "confirmed", "latest", "lead", "eol", "manual", "find", "settable",
+                "confirmable", "conf_at")
         out = {k: i[k] for k in keep if i.get(k) not in (None, "", [], False)}
         out["short"] = _short(i["name"])
         return out
@@ -588,6 +660,16 @@ class ThreatBoard:
                 self.versions.pop(item, None)
             self._save("versions.json", self.versions)
             self.notes.pop(item, None)
+            await self.sweep(refresh_feeds=False)
+        elif action in ("confirm_latest", "unconfirm") and item:
+            it = next((i for i in self.last.get("items", []) if i["key"] == item and i.get("confirmable")), None)
+            if not it:
+                return
+            if action == "confirm_latest":
+                self.confirms[item] = {"version": it["version"], "at": datetime.now().isoformat(timespec="minutes")}
+            else:
+                self.confirms.pop(item, None)
+            self._save("confirms.json", self.confirms)
             await self.sweep(refresh_feeds=False)
         elif action == "ignore" and item and re.fullmatch(r"[A-Z]+-[\w.-]+", cve):
             was_kev = any(c["id"] == cve and c["kev"] for i in self.last.get("items", [])
