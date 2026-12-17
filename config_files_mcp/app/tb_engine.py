@@ -207,6 +207,7 @@ class ThreatBoard:
         self.apple: dict = {}                          # current Apple OS releases (SOFA)
         self.confirms = self._load("confirms.json", {})  # "on the latest firmware", confirmed by hand
         self.accepts = self._load("accepts.json", {})    # "accept risk": nothing to do until an update
+        self.alerted = self._load("alerted.json", None)  # high/critical CVEs already announced
         self._states: list = []
         self._fw_hosts: dict = {}
 
@@ -662,8 +663,40 @@ class ThreatBoard:
                                   {"items": rows, "friendly_name": f"Threat Board {label}", "icon": "mdi:shield-search"})
         for nk in new_kev:
             await self._fire("threat_board_new_kev", nk)
+        await self._announce_high(items)
         log.info("Threat Board sweep: %s items, %s open (%s actively exploited)", len(items), open_count, counts["kev"])
         return {"items": len(items), "open": open_count, "counts": counts, "feeds": summary["feeds"]}
+
+    async def _announce_high(self, items: list[dict]) -> None:
+        """One alert per sweep for high/critical CVEs never announced before (actively
+        exploited ones have their own alert; accepted-risk devices are skipped).
+        The first run only records what's already there, so it doesn't flood the phone."""
+        live = {f"{i['key']}|{c['id']}": (i, c) for i in items for c in i.get("cves", [])
+                if c["sev"] in ("CRITICAL", "HIGH") and not c.get("note")}
+        for i in items:  # past the first 25 per device: compact ids ("h:" = high/critical)
+            for x in i.get("xids", []):
+                if x.startswith("h:"):
+                    live.setdefault(f"{i['key']}|{x[2:]}", (i, {"id": x[2:], "sev": "HIGH", "kev": False}))
+        if self.alerted is None:
+            self.alerted = sorted(live)
+            self._save("alerted.json", self.alerted)
+            return
+        known = set(self.alerted)
+        new = [(i, c) for k, (i, c) in live.items() if k not in known
+               and not c["kev"] and i.get("status") != "accepted"]
+        if new:
+            per: dict[str, int] = {}
+            for i, _ in new:
+                per[i["name"]] = per.get(i["name"], 0) + 1
+            crit = sum(1 for _, c in new if c["sev"] == "CRITICAL")
+            await self._fire("threat_board_new_high", {
+                "count": len(new), "critical": crit,
+                "systems": ", ".join(f"{n} ({k})" for n, k in sorted(per.items(), key=lambda x: -x[1])[:5])
+                + (f" and {len(per) - 5} more" if len(per) > 5 else ""),
+                "first": new[0][1]["id"]})
+        # Keep only what's still open, so a CVE that comes back later alerts again
+        self.alerted = sorted(set(live))
+        self._save("alerted.json", self.alerted)
 
     @staticmethod
     def _slim(i: dict) -> dict:

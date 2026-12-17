@@ -284,3 +284,24 @@ def test_accept_risk_until_update(tmp_path):
     it = item(kev=True)
     asyncio.run(tb._publish([it]))
     assert it["status"] == "kev" and "atv" not in tb.accepts
+
+
+def test_new_high_alert(tmp_path):
+    import asyncio
+    tb = _tb(tmp_path, [])
+    fired = []
+
+    async def fire(ev, data):
+        fired.append((ev, data))
+    tb._fire = fire
+
+    def items(*ids):
+        return [{"key": "pi", "name": "Raspberry Pi", "cat": "computers", "version": "1", "status": "open",
+                 "cves": [{"id": c, "kev": False, "sev": s, "fixed": "2"} for c, s in ids]}]
+    asyncio.run(tb._publish(items(("CVE-1", "HIGH"), ("CVE-2", "LOW"))))
+    assert fired == [] and tb.alerted == ["pi|CVE-1"]  # first run only records
+    asyncio.run(tb._publish(items(("CVE-1", "HIGH"), ("CVE-3", "CRITICAL"), ("CVE-4", "MEDIUM"))))
+    assert fired == [("threat_board_new_high", {"count": 1, "critical": 1, "systems": "Raspberry Pi (1)",
+                                                "first": "CVE-3"})]
+    asyncio.run(tb._publish(items(("CVE-1", "HIGH"), ("CVE-3", "CRITICAL"))))
+    assert len(fired) == 1  # nothing new, no second alert

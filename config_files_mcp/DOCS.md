@@ -221,3 +221,7 @@ Apple TV model Apple stopped updating). The device shows RISK ACCEPTED and its C
 the tiles. The app keeps checking: if a newer release the device can install appears, the acceptance
 ends and it fires `threat_board_update_available` (`name`, `version`, `new`). A version change or a
 CVE turning actively exploited also ends it. Stored in `accepts.json`.
+
+**0.4.7:** New high/critical CVEs fire one `threat_board_new_high` event per sweep (`count`,
+`critical`, `systems`, `first`). Each CVE is announced once (`alerted.json`); the first run only
+records what is already open. Actively exploited CVEs keep their own alert; accepted-risk devices are skipped.
