@@ -240,3 +240,47 @@ def test_extra_ids_listed(tmp_path):
     asyncio.run(tb._publish([it]))
     assert len(it["cves"]) == 25 and it["more"] == 15 and len(it["xids"]) == 15
     assert "k:CVE-2026-30" in it["xids"] and "h:CVE-2026-31" in it["xids"] and "m:CVE-2026-32" in it["xids"]
+
+
+def test_accept_risk_until_update(tmp_path):
+    import asyncio
+    tb = _tb(tmp_path, [])
+    tb.apple = {"tvos": {"27": "27.3", "26": "26.6.1"}}
+    fired = []
+
+    async def fire(ev, data):
+        fired.append((ev, data))
+    tb._fire = fire
+
+    def item(kev=False):
+        return {"key": "atv", "name": "Gym AppleTV", "cat": "hubs", "profile": "tvos", "eol": True,
+                "version": "26.6.1", "status": "open",
+                "cves": [{"id": "CVE-2026-1", "kev": False, "sev": "HIGH", "fixed": "27.2"}]
+                + ([{"id": "CVE-2026-9", "kev": True, "sev": "HIGH", "fixed": "27.2"}] if kev else [])}
+    it = item()
+    asyncio.run(tb._publish([it]))
+    assert it["status"] == "open" and tb.last["summary"]["counts"]["high"] == 1
+
+    async def accept():
+        async def nosweep(**k):
+            return {}
+        tb.sweep = nosweep
+        await tb.handle({"action": "accept", "item": "atv"})
+    asyncio.run(accept())
+    assert tb.accepts["atv"]["watch"] == "26.6.1"
+    it = item()
+    asyncio.run(tb._publish([it]))
+    c = tb.last["summary"]["counts"]
+    assert it["status"] == "accepted" and c["high"] == 0 and c["accepted"] == 1 and it["cves"]
+    # Apple ships 26.6.2 for old models: alert, accepted risk cleared
+    tb.apple["tvos"]["26"] = "26.6.2"
+    it = item()
+    asyncio.run(tb._publish([it]))
+    assert it["status"] == "open" and "atv" not in tb.accepts
+    assert fired == [("threat_board_update_available", {"name": "Gym AppleTV", "version": "26.6.1", "new": "26.6.2"})]
+    # A CVE turning actively exploited also brings it back
+    tb.apple["tvos"]["26"] = "26.6.1"
+    asyncio.run(accept())
+    it = item(kev=True)
+    asyncio.run(tb._publish([it]))
+    assert it["status"] == "kev" and "atv" not in tb.accepts

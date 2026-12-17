@@ -206,6 +206,7 @@ class ThreatBoard:
         self.apt = self._load("apt.json", None)        # Pi's waiting Debian security updates
         self.apple: dict = {}                          # current Apple OS releases (SOFA)
         self.confirms = self._load("confirms.json", {})  # "on the latest firmware", confirmed by hand
+        self.accepts = self._load("accepts.json", {})    # "accept risk": nothing to do until an update
         self._states: list = []
         self._fw_hosts: dict = {}
 
@@ -459,7 +460,7 @@ class ThreatBoard:
                 f["act"] = "No fixed version listed yet; see the vendor advisory" + (f". {k['requiredAction']}" if k else "")
             if it.get("eol") and f.get("fixed") and vtuple(f["fixed"])[:1] > vtuple(raw)[:1]:
                 f["act"] = (f"Fixed only in tvOS {f['fixed']}, which Apple doesn't offer for this model. "
-                            "Replace the Apple TV, or mark it Doesn't apply if you accept the risk")
+                            "Replace the Apple TV, or use Accept risk (the board still watches for an update)")
             f["first"] = self.seen.setdefault(f"{it['key']}|{cid}", now)
         rank = {"CRITICAL": 0, "HIGH": 1, "CHECK": 1, "MEDIUM": 2, "LOW": 3, "NOTE": 3, "UNKNOWN": 4}
         it["cves"] = sorted(found.values(), key=lambda f: (not f["kev"], rank.get(f["sev"], 5), f["id"]))
@@ -545,9 +546,55 @@ class ThreatBoard:
             it["uptodate"] = True
         it["note"] = (it.get("note", "") + f" Security updates checked {self.apt.get('at', '')[:16].replace('T', ' ')}.").strip()
 
+    def _newest_for(self, it: dict) -> str:
+        """Newest release this device can install. Apple models Apple dropped: the newest
+        release of their own major line (e.g. tvOS 26.x); everything else: the waiting update."""
+        if it.get("eol"):
+            osn = {"tvos": "tvos", "homepod": "tvos", "ios": "ios", "ipados": "ios", "macos": "macos"}.get(it.get("profile"))
+            raw = re.sub(r"^\D+", "", it.get("version") or "")
+            line = (self.apple.get(osn) or {}).get(str(vtuple(raw)[0])) if osn and vtuple(raw) else None
+            if line:
+                return line
+        return it.get("latest") or ""
+
+    async def _check_accepts(self, items: list[dict]) -> None:
+        """Accepted risk ends when the device's version changes, a newer release it can
+        install appears (alert), or a CVE on it becomes actively exploited (alert via KEV)."""
+        changed = False
+        for it in items:
+            a = self.accepts.get(it["key"])
+            if not a:
+                continue
+            new = self._newest_for(it)
+            raw = lambda v: re.sub(r"^\D+", "", v or "")
+            ids = {c["id"] for c in it.get("cves", [])}
+            if it.get("version") != a.get("version"):
+                why = None  # updated: just check it again
+            elif new and vtuple(raw(new)) and vcmp(raw(new), raw(a.get("watch") or a["version"])) > 0:
+                why = "update"
+                await self._fire("threat_board_update_available",
+                                 {"name": it["name"], "version": it.get("version", ""), "new": new})
+            elif any(c["kev"] and c["id"] not in a.get("ids", []) for c in it.get("cves", [])):
+                why = "kev"
+            else:
+                it["accepted"] = a["at"][:10]
+                it["watch"] = a.get("watch") or a["version"]
+                it["acc_n"] = len(ids)
+                continue
+            log.info("Threat Board: accepted risk for %s ended (%s)", it["name"], why or "version changed")
+            self.accepts.pop(it["key"], None)
+            if why == "update":
+                it["note"] = (f"{new} is now available; your accepted risk was cleared so you can update. "
+                              + it.get("note", "")).strip()
+            changed = True
+        if changed:
+            self._save("accepts.json", self.accepts)
+
     # ------------------------------------------------------------ results
     async def _publish(self, items: list[dict]) -> dict:
-        ignored, counts = [], {"kev": 0, "high": 0, "medlow": 0, "notes": 0, "clear": 0, "unknown": 0, "nofeed": 0}
+        await self._check_accepts(items)
+        ignored, counts = [], {"kev": 0, "high": 0, "medlow": 0, "notes": 0, "clear": 0, "unknown": 0, "nofeed": 0,
+                               "accepted": 0}
         uniq: dict[str, set] = {"kev": set(), "high": set(), "medlow": set(), "notes": set()}
         new_kev = []
         prev = {f"{i['key']}|{c['id']}" for i in self.last.get("items", []) for c in i.get("cves", [])}
@@ -582,13 +629,15 @@ class ThreatBoard:
                 it["status"] = "current"
                 for c in keep:
                     c["nofix"] = True
+            if it.get("accepted") and keep and it["status"] in ("kev", "open", "current"):
+                it["status"] = "accepted"  # still listed on the row, not counted in the tiles
             if self.notes.get(it["key"]):
                 it["note"] = (self.notes[it["key"]] + " " + it.get("note", "")).strip()
-            for c in ([] if it["status"] == "current" else keep):  # each CVE counts once
+            for c in ([] if it["status"] in ("current", "accepted") else keep):  # each CVE counts once
                 b = "kev" if c["kev"] else "notes" if c.get("note") else \
                     "high" if c["sev"] in ("CRITICAL", "HIGH", "CHECK") else "medlow"
                 uniq[b].add(c["id"])
-            if it["status"] in ("clear", "unknown", "nofeed", "current"):
+            if it["status"] in ("clear", "unknown", "nofeed", "current", "accepted"):
                 counts["clear" if it["status"] == "current" else it["status"]] += 1
         for b, ids in uniq.items():
             counts[b] = len(ids - (uniq["kev"] if b != "kev" else set()))
@@ -620,7 +669,7 @@ class ThreatBoard:
     def _slim(i: dict) -> dict:
         keep = ("key", "name", "cat", "group", "room", "version", "src", "status", "cves", "more",
                 "note", "best_effort", "model", "confirmed", "latest", "lead", "eol", "manual", "find", "settable",
-                "confirmable", "conf_at", "xids")
+                "confirmable", "conf_at", "xids", "accepted", "watch")
         out = {k: i[k] for k in keep if i.get(k) not in (None, "", [], False)}
         out["short"] = _short(i["name"])
         return out
@@ -673,6 +722,21 @@ class ThreatBoard:
             else:
                 self.confirms.pop(item, None)
             self._save("confirms.json", self.confirms)
+            await self.sweep(refresh_feeds=False)
+        elif action in ("accept", "unaccept") and item:
+            it = next((i for i in self.last.get("items", []) if i["key"] == item), None)
+            if not it:
+                return
+            if action == "accept":
+                if not it.get("cves") or it.get("status") not in ("kev", "open", "current"):
+                    return
+                self.accepts[item] = {"version": it.get("version", ""), "watch": self._newest_for(it) or it.get("version", ""),
+                                      "ids": [c["id"] for c in it.get("cves", [])],
+                                      "reason": str(data.get("reason", ""))[:120],
+                                      "at": datetime.now().isoformat(timespec="minutes")}
+            else:
+                self.accepts.pop(item, None)
+            self._save("accepts.json", self.accepts)
             await self.sweep(refresh_feeds=False)
         elif action == "ignore" and item and re.fullmatch(r"[A-Z]+-[\w.-]+", cve):
             was_kev = any(c["id"] == cve and c["kev"] for i in self.last.get("items", [])

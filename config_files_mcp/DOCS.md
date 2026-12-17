@@ -215,3 +215,9 @@ button: after you check the vendor's app, the row stays green for 30 days or unt
 
 **0.4.5:** Each item also lists the CVE ids beyond the first 25 (`xids`, "bucket:id"), so the
 dashboard's tile lists and CVE pop-ups can show every one.
+
+**0.4.6:** Accept risk. An admin can accept the open CVEs on a device it can't fix (for example an
+Apple TV model Apple stopped updating). The device shows RISK ACCEPTED and its CVEs stop counting in
+the tiles. The app keeps checking: if a newer release the device can install appears, the acceptance
+ends and it fires `threat_board_update_available` (`name`, `version`, `new`). A version change or a
+CVE turning actively exploited also ends it. Stored in `accepts.json`.
