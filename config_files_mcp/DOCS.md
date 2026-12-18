@@ -236,3 +236,5 @@ the KB number. If HA doesn't report the full build, SET VERSION asks for it (Set
 `(Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' CurrentBuild,UBR) -join '.'`
 
 **0.4.10:** HASS.Agent PCs show as Windows 11/10 (from "Windows NT 10.0.NNNNN") instead of the raw NT string.
+
+**0.4.11:** Windows version reads "Windows 11 · 26300.10251"; the release (e.g. 26H2) is in the row's hover note.

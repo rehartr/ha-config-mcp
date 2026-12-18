@@ -114,6 +114,14 @@ def _brand(man: str, model: str, name: str) -> str:
     return name
 
 
+WIN_REL = {"19045": "22H2", "22621": "22H2", "22631": "23H2", "26100": "24H2", "26200": "25H2", "26300": "26H2"}
+
+
+def _win_ver(major, ubr) -> str:
+    """26300, 10251 -> "Windows 11 · 26300.10251" (fits the board's version column)."""
+    return f"{'Windows 11' if int(major) >= 22000 else 'Windows 10'} · {major}.{ubr}"
+
+
 def _is_windows(dom: set, man: str, model: str, name: str, ver: str) -> bool:
     text = f"{man} {model} {ver}".lower()
     if "hass.agent" in text or ("mobile_app" in dom and ("windows" in text or "microsoft" in man.lower()
@@ -183,7 +191,7 @@ def classify(dev: dict) -> dict | None:
         major = major or (int(nt.group(1)) if nt else 0)
         return {**item, "cat": "computers", "profile": "windows", "model": "Windows 11" if major >= 22000
                 else "Windows 10" if major else ("Windows" if not model or re.search(r"hass|windows nt", model, re.I) else model),
-                "version": f"OS build {b.group(1)}.{b.group(2)}" if b else "", "find": FIND["windows"]}
+                "version": _win_ver(b.group(1), b.group(2)) if b else "", "find": FIND["windows"]}
     if "mobile_app" in dom and man == "Apple":
         if model.startswith("Mac"):
             return {**item, "cat": "computers", "profile": "macos", "version": f"macOS {ver}", "model": model}
@@ -312,7 +320,7 @@ class ThreatBoard:
                 for v in getattr(self, "_dev_states", {}).get(dev["id"], []):
                     b = re.fullmatch(r"\s*(?:10\.0\.)?(\d{5})\.(\d{1,5})\s*", v)
                     if b:
-                        it["version"] = f"OS build {b.group(1)}.{b.group(2)}"
+                        it["version"] = _win_ver(b.group(1), b.group(2))
                         if it["model"] in ("Windows", "HASS.Agent", ""):
                             it["model"] = "Windows 11" if int(b.group(1)) >= 22000 else "Windows 10"
                         break
@@ -592,7 +600,9 @@ class ThreatBoard:
             it["settable"] = True
             return
         major, ubr = b.group(1), int(b.group(2))
-        it["version"] = f"OS build {major}.{ubr}"
+        it["version"] = _win_ver(major, ubr)
+        if WIN_REL.get(major) and "version " not in it.get("note", ""):
+            it["note"] = (it.get("note", "") + f" Windows version {WIN_REL[major]}.").strip()
         if not it.get("model") or it["model"] == "Windows":
             it["model"] = "Windows 11" if int(major) >= 22000 else "Windows 10"
         ms = await self.feeds.msrc(client, max_age or self.hours * 0.9)

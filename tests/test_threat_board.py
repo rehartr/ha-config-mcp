@@ -325,7 +325,7 @@ def test_windows_pc(tmp_path):
     dev = {"id": "w", "identifiers": [["mobile_app", "x"]], "manufacturer": "Microsoft Corporation",
            "model": "Surface", "name": "Shop PC", "sw_version": "10.0.26100.7462"}
     it = classify(dev)
-    assert it["profile"] == "windows" and it["version"] == "OS build 26100.7462" and it["model"] == "Windows 11"
+    assert it["profile"] == "windows" and it["version"] == "Windows 11 · 26100.7462" and it["model"] == "Windows 11"
     assert classify({**dev, "sw_version": "Windows 11 Pro"})["version"] == ""  # asks for the build
     assert classify({**dev, "manufacturer": "Apple", "model": "iPhone19,2", "sw_version": "27.3"})["profile"] == "ios"
 
@@ -353,4 +353,4 @@ def test_hass_agent_build_sensor(tmp_path):
     assert it["model"] == "Windows 11"
     tb._dev_states = {"h": ["42", "26300.7462"]}
     it = [i for i in tb.inventory() if i["key"] == "h"][0]
-    assert it["version"] == "OS build 26300.7462" and it["model"] == "Windows 11" and not it.get("settable")
+    assert it["version"] == "Windows 11 · 26300.7462" and it["model"] == "Windows 11" and not it.get("settable")
