@@ -174,13 +174,13 @@ def classify(dev: dict) -> dict | None:
         eol = model.lower() in ATV_EOL
         return {**item, "cat": "hubs", "profile": "tvos", "group": "Apple TVs", "model": model, "eol": eol,
                 **({"note": "Apple ended updates for this model at tvOS 26 (no tvOS 27)."} if eol else {})}
-    if _is_windows(dom, man, model, name, ver):
+    if _is_windows(dom, man, f"{model} {' '.join(str(i[-1]) for i in ids)}", name, ver):
         # Windows PC (Companion app or HASS.Agent): checked against Microsoft's monthly updates.
         # Without the full build (e.g. 26100.7462) HA can't tell, so SET VERSION asks for it.
         b = re.search(r"(?<!\d)(\d{5})\.(\d{1,5})(?!\d)", ver)
         major = int(b.group(1)) if b else 0
         return {**item, "cat": "computers", "profile": "windows", "model": "Windows 11" if major >= 22000
-                else "Windows 10" if major else (model or "Windows"),
+                else "Windows 10" if major else ("Windows" if not model or "hass" in model.lower() else model),
                 "version": f"OS build {b.group(1)}.{b.group(2)}" if b else "", "find": FIND["windows"]}
     if "mobile_app" in dom and man == "Apple":
         if model.startswith("Mac"):
@@ -251,13 +251,17 @@ class ThreatBoard:
             return {}
         try:
             ents = json.loads((self.root / ".storage/core.entity_registry").read_text())["data"]["entities"]
-            dev_of = {e["entity_id"]: e.get("device_id") for e in ents if e["entity_id"].startswith("update.")}
+            dev_all = {e["entity_id"]: e.get("device_id") for e in ents if e.get("device_id")}
+            dev_of = {k: v for k, v in dev_all.items() if k.startswith("update.")}
             async with httpx.AsyncClient(timeout=30) as c:
                 r = await c.get("http://supervisor/core/api/states", headers={"Authorization": f"Bearer {self.token}"})
                 r.raise_for_status()
             out = {}
             self._states = r.json()
+            self._dev_states = {}
             for st in self._states:
+                if st["entity_id"].startswith("sensor.") and dev_all.get(st["entity_id"]):
+                    self._dev_states.setdefault(dev_all[st["entity_id"]], []).append(str(st.get("state") or ""))
                 dev = dev_of.get(st["entity_id"])
                 a = st.get("attributes") or {}
                 if dev and a.get("installed_version"):
@@ -301,6 +305,15 @@ class ThreatBoard:
                     it["latest"] = latest
                 elif latest and vtuple(inst):
                     it["uptodate"] = True
+            if it["profile"] == "windows" and not it["version"]:
+                # HASS.Agent: a sensor on the PC reporting the OS build (e.g. 26100.7462) fills it in.
+                for v in getattr(self, "_dev_states", {}).get(dev["id"], []):
+                    b = re.fullmatch(r"\s*(?:10\.0\.)?(\d{5})\.(\d{1,5})\s*", v)
+                    if b:
+                        it["version"] = f"OS build {b.group(1)}.{b.group(2)}"
+                        if it["model"] in ("Windows", "HASS.Agent", ""):
+                            it["model"] = "Windows 11" if int(b.group(1)) >= 22000 else "Windows 10"
+                        break
             ov = self.versions.get(dev["id"])
             if not it["version"]:  # e.g. Powerwall: HA doesn't report its firmware
                 it["settable"] = True

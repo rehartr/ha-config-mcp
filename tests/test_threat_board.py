@@ -342,3 +342,14 @@ def test_windows_pc(tmp_path):
     it2.pop("latest")
     asyncio.run(tb._check(None, it2, {}, 0))
     assert it2.get("uptodate") and not it2["cves"]
+
+
+def test_hass_agent_build_sensor(tmp_path):
+    dev = {"id": "h", "identifiers": [["mqtt", "hass.agent-shop-pc"]], "manufacturer": "",
+           "model": "HASS.Agent", "name": "Shop PC", "sw_version": "2.1.1"}
+    tb = _tb(tmp_path, [dev])
+    it = [i for i in tb.inventory() if i["key"] == "h"][0]
+    assert it["profile"] == "windows" and it["version"] == "" and it.get("settable")  # no sensor yet
+    tb._dev_states = {"h": ["42", "26100.7462"]}
+    it = [i for i in tb.inventory() if i["key"] == "h"][0]
+    assert it["version"] == "OS build 26100.7462" and it["model"] == "Windows 11" and not it.get("settable")

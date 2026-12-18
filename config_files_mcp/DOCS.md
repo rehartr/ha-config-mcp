@@ -230,3 +230,7 @@ records what is already open. Actively exploited CVEs keep their own alert; acce
 (e.g. 26100.7462) is compared with Microsoft's monthly security updates (MSRC CVRF API, last 4 months):
 green when on the newest build for that Windows line, otherwise the CVEs fixed in later builds, with
 the KB number. If HA doesn't report the full build, SET VERSION asks for it (Settings > System > About).
+
+**0.4.9:** HASS.Agent PCs read the OS build from any sensor on that PC whose state is the build
+(e.g. `26100.7462`), so no SET VERSION is needed. A HASS.Agent PowerShell sensor works:
+`$v = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'; "$($v.CurrentBuild).$($v.UBR)"`
