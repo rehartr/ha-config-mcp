@@ -53,6 +53,7 @@ FIND = {
     "macos": "Apple menu > About This Mac, e.g. 27.2.1", "wd_mycloud": "My Cloud dashboard > Settings > Firmware",
     "pios": "Sent by the Pi's report script (DEBIAN_VERSION_FULL in /etc/os-release)",
     "tesla": "Tesla app > Powerwall > Settings > My Home Info (Version)",
+    "windows": "Settings > System > About > OS build (e.g. 26100.7462), or run winver",
 }
 
 # Apple TVs Apple left behind at tvOS 26 (no tvOS 27): fixes in 27.x will never reach them.
@@ -87,6 +88,7 @@ PROFILES: dict[str, dict] = {
     "nodered": {"osv": ("npm", "node-red"),
                 "how": "Update Node-RED on the Pi (update-nodejs-and-nodered)"},
     "debian": {"how": "On the Pi: sudo apt update && sudo apt full-upgrade"},
+    "windows": {"how": "Settings > Windows Update > Check for updates"},
     "wd_mycloud": {"nvd": ["cpe:2.3:o:westerndigital:my_cloud_os_5", "cpe:2.3:o:westerndigital:my_cloud_os"], "kev": ("western digital", "my cloud"),
                    "how": "My Cloud dashboard > Settings > Firmware Update", "best_effort": True},
     "none": {},
@@ -110,6 +112,14 @@ def _brand(man: str, model: str, name: str) -> str:
     if man.lower().split()[0] not in name.lower():
         name = f"{man} {name}"
     return name
+
+
+def _is_windows(dom: set, man: str, model: str, name: str, ver: str) -> bool:
+    text = f"{man} {model} {ver}".lower()
+    if "hass.agent" in text or ("mobile_app" in dom and ("windows" in text or "microsoft" in man.lower()
+                                                          or re.match(r"10\.0\.\d{5}", ver))):
+        return True
+    return False
 
 
 def classify(dev: dict) -> dict | None:
@@ -164,6 +174,14 @@ def classify(dev: dict) -> dict | None:
         eol = model.lower() in ATV_EOL
         return {**item, "cat": "hubs", "profile": "tvos", "group": "Apple TVs", "model": model, "eol": eol,
                 **({"note": "Apple ended updates for this model at tvOS 26 (no tvOS 27)."} if eol else {})}
+    if _is_windows(dom, man, model, name, ver):
+        # Windows PC (Companion app or HASS.Agent): checked against Microsoft's monthly updates.
+        # Without the full build (e.g. 26100.7462) HA can't tell, so SET VERSION asks for it.
+        b = re.search(r"(?<!\d)(\d{5})\.(\d{1,5})(?!\d)", ver)
+        major = int(b.group(1)) if b else 0
+        return {**item, "cat": "computers", "profile": "windows", "model": "Windows 11" if major >= 22000
+                else "Windows 10" if major else (model or "Windows"),
+                "version": f"OS build {b.group(1)}.{b.group(2)}" if b else "", "find": FIND["windows"]}
     if "mobile_app" in dom and man == "Apple":
         if model.startswith("Mac"):
             return {**item, "cat": "computers", "profile": "macos", "version": f"macOS {ver}", "model": model}
@@ -388,6 +406,9 @@ class ThreatBoard:
         if it["profile"] == "debian" and raw:
             await self._check_debian(client, it)
             return
+        if it["profile"] == "windows":
+            await self._check_windows(client, it, max_age)
+            return
         if not raw or not vcmp(raw, "0") > 0:
             # Only nag for a version where one would get checked, or that you keep by hand.
             it["status"] = "unknown" if (has_feed or it.get("manual")) else "nofeed"
@@ -546,6 +567,48 @@ class ThreatBoard:
         else:
             it["uptodate"] = True
         it["note"] = (it.get("note", "") + f" Security updates checked {self.apt.get('at', '')[:16].replace('T', ' ')}.").strip()
+
+    async def _check_windows(self, client, it: dict, max_age: float) -> None:
+        """Windows: compare the OS build with Microsoft's newest monthly update for that
+        build line, and list the CVEs fixed in later builds (MSRC security update guide)."""
+        b = re.search(r"(?<!\d)(\d{5})\.(\d{1,5})(?!\d)", it.get("version") or "")
+        if not b:
+            it["status"] = "unknown"
+            it["settable"] = True
+            return
+        major, ubr = b.group(1), int(b.group(2))
+        it["version"] = f"OS build {major}.{ubr}"
+        if not it.get("model") or it["model"] == "Windows":
+            it["model"] = "Windows 11" if int(major) >= 22000 else "Windows 10"
+        ms = await self.feeds.msrc(client, max_age or self.hours * 0.9)
+        newest = ms.get("builds", {}).get(major)
+        if not newest:  # e.g. an Insider build or a line Microsoft no longer patches
+            it["status"] = "nofeed"
+            it["note"] = (it.get("note", "") + f" No Microsoft security updates list build {major}.").strip()
+            return
+        if ubr >= newest:
+            it["uptodate"] = True
+        else:
+            it["latest"] = f"{major}.{newest}"
+        how = PROFILES["windows"]["how"]
+        now = datetime.now(timezone.utc).isoformat(timespec="minutes")
+        found = {}
+        for v in ms.get("vulns", []):
+            fx = v["fixes"].get(major)
+            if not fx or ubr >= fx[0]:
+                continue
+            k = self.feeds.kev.get(v["id"])
+            links = [["Microsoft security update guide", f"https://msrc.microsoft.com/update-guide/vulnerability/{v['id']}"],
+                     ["Full CVE record (NVD)", f"https://nvd.nist.gov/vuln/detail/{v['id']}"]]
+            if k:
+                links.append(["CISA KEV entry", f"https://www.cisa.gov/known-exploited-vulnerabilities-catalog?field_cve={v['id']}"])
+            found[v["id"]] = {"id": v["id"], "sev": v["sev"], "score": v["score"], "fixed": f"{major}.{fx[0]}",
+                              "src": "MSRC", "sum": v["title"] or "Windows security fix.", "links": links,
+                              "kev": bool(k), "due": (k or {}).get("dueDate", ""),
+                              "act": f"Install Windows updates ({how})" + (f"; KB{fx[1]} fixes it" if fx[1] else ""),
+                              "first": self.seen.setdefault(f"{it['key']}|{v['id']}", now)}
+        rank = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "UNKNOWN": 4}
+        it["cves"] = sorted(found.values(), key=lambda f: (not f["kev"], rank.get(f["sev"], 5), f["id"]))
 
     def _newest_for(self, it: dict) -> str:
         """Newest release this device can install. Apple models Apple dropped: the newest

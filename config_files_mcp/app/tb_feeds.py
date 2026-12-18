@@ -22,6 +22,7 @@ log = logging.getLogger("config_files_mcp.threat_board")
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 KEV_MIRROR = "https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json"
 OSV_URL = "https://api.osv.dev/v1/query"
+MSRC = "https://api.msrc.microsoft.com/cvrf/v3.0"
 NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 UA = {"User-Agent": "ha-threat-board/0.4"}
 # Mac Admins' SOFA feeds: Apple's current OS releases, per major version.
@@ -141,6 +142,42 @@ def in_range(ver: str, m: dict) -> tuple[bool, str]:
 
 
 # ---------------------------------------------------------------- helpers
+
+def _val(x) -> str:
+    return str(x.get("Value", "")) if isinstance(x, dict) else str(x or "")
+
+
+MS_SEV = {"critical": "CRITICAL", "important": "HIGH", "moderate": "MEDIUM", "low": "LOW"}
+
+
+def parse_cvrf(doc: dict) -> list[dict]:
+    """Microsoft CVRF (JSON) -> [{id, title, sev, score, fixes: {'26100': [ubr, kb]}}] for Windows builds."""
+    out = []
+    for v in doc.get("Vulnerability") or []:
+        cid = v.get("CVE") or ""
+        if not cid.startswith("CVE-"):
+            continue
+        fixes: dict[str, list] = {}
+        for rem in v.get("Remediations") or []:
+            if "hotpatch" in str(rem.get("SubType", "")).lower():
+                continue  # hotpatch builds use their own numbering
+            m = re.fullmatch(r"10\.0\.(\d{5})\.(\d+)", str(rem.get("FixedBuild") or "").strip())
+            if not m:
+                continue
+            ubr = int(m.group(2))
+            if ubr > fixes.get(m.group(1), [0])[0]:
+                fixes[m.group(1)] = [ubr, re.sub(r"\D", "", _val(rem.get("Description")))[:9]]
+        if not fixes:
+            continue
+        scores = [float(c["BaseScore"]) for c in v.get("CVSSScoreSets") or [] if c.get("BaseScore") is not None]
+        score = max(scores) if scores else None
+        words = [_val(t.get("Description")).lower() for t in v.get("Threats") or [] if t.get("Type") == 3]
+        msev = next((MS_SEV[w] for w in ("critical", "important", "moderate", "low") if w in words), "")
+        sev = sev_of(score) if score is not None else (msev or "UNKNOWN")
+        out.append({"id": cid, "title": first_sentence(_val(v.get("Title"))), "sev": sev, "score": score,
+                    "fixes": fixes})
+    return out
+
 
 def first_sentence(text: str, limit: int = 170) -> str:
     text = " ".join((text or "").split())
@@ -271,6 +308,55 @@ class Feeds:
                         "pkg": src, "src": "Debian",
                         "sum": first_sentence(v.get("summary") or v.get("details", "")) or
                         f"Security fix in Debian package {src}.", "links": links})
+        return out
+
+    # --- Microsoft monthly security updates (MSRC CVRF) -------------------
+    async def msrc(self, client: httpx.AsyncClient, max_age_h: float, months: int = 4) -> dict:
+        """{'builds': {'26100': 7462, ...}, 'vulns': [{id, title, sev, score, fixes: {'26100': [ubr, kb]}}]}
+        from the last few monthly CVRF documents. Windows builds only (FixedBuild 10.0.NNNNN.UBR)."""
+        cache = self.dir / "msrc.json"
+        try:
+            old = json.loads(cache.read_text()) if cache.exists() else {}
+        except ValueError:
+            old = {}
+        if old and time.time() - old.get("_at", 0) < max_age_h * 3600:
+            return old
+        hdr = {**UA, "Accept": "application/json"}
+        try:
+            r = await client.get(f"{MSRC}/updates", headers=hdr, timeout=60)
+            r.raise_for_status()
+            docs = [d for d in r.json().get("value", []) if re.fullmatch(r"\d{4}-[A-Z][a-z]{2}", d.get("ID", ""))]
+            docs.sort(key=lambda d: d.get("InitialReleaseDate", ""), reverse=True)
+            builds: dict[str, int] = {}
+            vulns: dict[str, dict] = {}
+            for d in docs[:months]:
+                part = await self._msrc_doc(client, d, hdr)
+                for v in part:
+                    for major, (ubr, _) in v["fixes"].items():
+                        builds[major] = max(builds.get(major, 0), ubr)
+                    vulns.setdefault(v["id"], v)
+            self.status["msrc"] = "ok"
+            out = {"builds": builds, "vulns": list(vulns.values()), "_at": time.time()}
+            cache.write_text(json.dumps(out))
+            return out
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+            log.warning("Microsoft security update feed failed: %s", e)
+            self.status["msrc"] = "error"
+            return old
+
+    async def _msrc_doc(self, client: httpx.AsyncClient, d: dict, hdr: dict) -> list[dict]:
+        """One month's CVRF, reduced to Windows build fixes; re-fetched only when Microsoft revises it."""
+        cache = self.dir / f"msrc_{d['ID']}.json"
+        try:
+            old = json.loads(cache.read_text()) if cache.exists() else {}
+        except ValueError:
+            old = {}
+        if old.get("rev") == d.get("CurrentReleaseDate"):
+            return old["vulns"]
+        r = await client.get(d.get("CvrfUrl") or f"{MSRC}/cvrf/{d['ID']}", headers=hdr, timeout=300)
+        r.raise_for_status()
+        out = parse_cvrf(r.json())
+        cache.write_text(json.dumps({"rev": d.get("CurrentReleaseDate"), "vulns": out}))
         return out
 
     # --- Apple current releases (SOFA) -----------------------------------

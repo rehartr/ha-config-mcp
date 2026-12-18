@@ -225,3 +225,8 @@ CVE turning actively exploited also ends it. Stored in `accepts.json`.
 **0.4.7:** New high/critical CVEs fire one `threat_board_new_high` event per sweep (`count`,
 `critical`, `systems`, `first`). Each CVE is announced once (`alerted.json`); the first run only
 records what is already open. Actively exploited CVEs keep their own alert; accepted-risk devices are skipped.
+
+**0.4.8:** Windows PCs (Companion app or HASS.Agent) appear under Computers & Servers. The OS build
+(e.g. 26100.7462) is compared with Microsoft's monthly security updates (MSRC CVRF API, last 4 months):
+green when on the newest build for that Windows line, otherwise the CVEs fixed in later builds, with
+the KB number. If HA doesn't report the full build, SET VERSION asks for it (Settings > System > About).

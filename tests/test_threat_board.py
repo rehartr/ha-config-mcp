@@ -305,3 +305,40 @@ def test_new_high_alert(tmp_path):
                                                 "first": "CVE-3"})]
     asyncio.run(tb._publish(items(("CVE-1", "HIGH"), ("CVE-3", "CRITICAL"))))
     assert len(fired) == 1  # nothing new, no second alert
+
+
+def test_windows_pc(tmp_path):
+    import asyncio
+    from config_files_mcp.app.tb_feeds import parse_cvrf
+    from config_files_mcp.app.tb_engine import classify
+    doc = {"Vulnerability": [
+        {"CVE": "CVE-2026-5001", "Title": {"Value": "Windows Kernel Elevation of Privilege Vulnerability"},
+         "Threats": [{"Type": 3, "Description": {"Value": "Important"}}],
+         "CVSSScoreSets": [{"BaseScore": 7.8}],
+         "Remediations": [{"FixedBuild": "10.0.26100.7500", "Description": {"Value": "5072033"}, "SubType": "Security Update"},
+                          {"FixedBuild": "10.0.26100.9999", "SubType": "Security Hotpatch Update"},
+                          {"FixedBuild": "10.0.19045.6800", "Description": {"Value": "5072034"}}]},
+        {"CVE": "CVE-2026-5002", "Title": {"Value": "Office thing"}, "Remediations": [{"Description": {"Value": "x"}}]}]}
+    vs = parse_cvrf(doc)
+    assert vs == [{"id": "CVE-2026-5001", "title": "Windows Kernel Elevation of Privilege Vulnerability",
+                   "sev": "HIGH", "score": 7.8, "fixes": {"26100": [7500, "5072033"], "19045": [6800, "5072034"]}}]
+    dev = {"id": "w", "identifiers": [["mobile_app", "x"]], "manufacturer": "Microsoft Corporation",
+           "model": "Surface", "name": "Shop PC", "sw_version": "10.0.26100.7462"}
+    it = classify(dev)
+    assert it["profile"] == "windows" and it["version"] == "OS build 26100.7462" and it["model"] == "Windows 11"
+    assert classify({**dev, "sw_version": "Windows 11 Pro"})["version"] == ""  # asks for the build
+    assert classify({**dev, "manufacturer": "Apple", "model": "iPhone19,2", "sw_version": "27.3"})["profile"] == "ios"
+
+    tb = _tb(tmp_path, [])
+
+    async def msrc(client, max_age, months=4):
+        return {"builds": {"26100": 7500}, "vulns": vs}
+    tb.feeds.msrc = msrc
+    it = {**it, "key": "w", "room": ""}
+    asyncio.run(tb._check(None, it, {}, 0))
+    assert it["latest"] == "26100.7500" and [c["id"] for c in it["cves"]] == ["CVE-2026-5001"]
+    assert it["cves"][0]["fixed"] == "26100.7500" and "KB5072033" in it["cves"][0]["act"]
+    it2 = {**it, "version": "OS build 26100.7500", "cves": []}
+    it2.pop("latest")
+    asyncio.run(tb._check(None, it2, {}, 0))
+    assert it2.get("uptodate") and not it2["cves"]
