@@ -233,6 +233,6 @@ the KB number. If HA doesn't report the full build, SET VERSION asks for it (Set
 
 **0.4.9:** HASS.Agent PCs read the OS build from any sensor on that PC whose state is the build
 (e.g. `26100.7462`), so no SET VERSION is needed. A HASS.Agent PowerShell sensor works:
-`$v = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'; "$($v.CurrentBuild).$($v.UBR)"`
+`(Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' CurrentBuild,UBR) -join '.'`
 
 **0.4.10:** HASS.Agent PCs show as Windows 11/10 (from "Windows NT 10.0.NNNNN") instead of the raw NT string.
