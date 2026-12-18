@@ -179,8 +179,10 @@ def classify(dev: dict) -> dict | None:
         # Without the full build (e.g. 26100.7462) HA can't tell, so SET VERSION asks for it.
         b = re.search(r"(?<!\d)(\d{5})\.(\d{1,5})(?!\d)", ver)
         major = int(b.group(1)) if b else 0
+        nt = re.search(r"10\.0\.(\d{5})", f"{model} {ver}")  # HASS.Agent model: "Microsoft Windows NT 10.0.26300.0"
+        major = major or (int(nt.group(1)) if nt else 0)
         return {**item, "cat": "computers", "profile": "windows", "model": "Windows 11" if major >= 22000
-                else "Windows 10" if major else ("Windows" if not model or "hass" in model.lower() else model),
+                else "Windows 10" if major else ("Windows" if not model or re.search(r"hass|windows nt", model, re.I) else model),
                 "version": f"OS build {b.group(1)}.{b.group(2)}" if b else "", "find": FIND["windows"]}
     if "mobile_app" in dom and man == "Apple":
         if model.startswith("Mac"):
