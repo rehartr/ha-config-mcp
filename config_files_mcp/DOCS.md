@@ -238,3 +238,5 @@ the KB number. If HA doesn't report the full build, SET VERSION asks for it (Set
 **0.4.10:** HASS.Agent PCs show as Windows 11/10 (from "Windows NT 10.0.NNNNN") instead of the raw NT string.
 
 **0.4.11:** Windows version reads "Windows 11 · 26300.10251"; the release (e.g. 26H2) is in the row's hover note.
+
+**0.4.12:** Each item carries `since`, the date its current version was first seen (the dashboard's UPDATED column). Versions already present on the first sweep, and newly found devices, are marked `since_base` ("on or before"). Stored in `/data/threat_board/since.json`.

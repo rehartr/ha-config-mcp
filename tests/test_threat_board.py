@@ -354,3 +354,20 @@ def test_hass_agent_build_sensor(tmp_path):
     tb._dev_states = {"h": ["42", "26300.7462"]}
     it = [i for i in tb.inventory() if i["key"] == "h"][0]
     assert it["version"] == "Windows 11 · 26300.7462" and it["model"] == "Windows 11" and not it.get("settable")
+
+
+def test_version_since_dates(tmp_path):
+    tb = _tb(tmp_path, [])
+    a = {"key": "a", "name": "A", "cat": "software", "version": "1.0"}
+    b = {"key": "b", "name": "B", "cat": "software", "version": "2.0"}
+    tb._track_since([a, b])
+    assert a["since"] and a["since_base"] and b["since_base"]  # first run: "on or before"
+    tb.since["a"]["at"] = "2026-01-01"
+    a2 = {"key": "a", "name": "A", "cat": "software", "version": "1.0"}
+    a3 = {"key": "b", "name": "B", "cat": "software", "version": "2.1"}
+    c = {"key": "c", "name": "C", "cat": "software", "version": "9"}
+    tb._track_since([a2, a3, c])
+    assert a2["since"] == "2026-01-01"                     # unchanged version keeps its date
+    assert a3["since"] != "2026-01-01" and "since_base" not in a3  # watched update
+    assert c.get("since_base")                              # new device: not an update
+    assert (tmp_path / "d" / "threat_board" / "since.json").exists()

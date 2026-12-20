@@ -236,6 +236,7 @@ class ThreatBoard:
         self.confirms = self._load("confirms.json", {})  # "on the latest firmware", confirmed by hand
         self.accepts = self._load("accepts.json", {})    # "accept risk": nothing to do until an update
         self.alerted = self._load("alerted.json", None)  # high/critical CVEs already announced
+        self.since = self._load("since.json", {})        # key -> {"v": version, "at": date first seen, "base": True if already there}
         self._states: list = []
         self._fw_hosts: dict = {}
 
@@ -731,6 +732,7 @@ class ThreatBoard:
         for b, ids in uniq.items():
             counts[b] = len(ids - (uniq["kev"] if b != "kev" else set()))
         self._save("seen.json", self.seen)
+        self._track_since(items)
         now = datetime.now(timezone.utc)
         summary = {
             "updated": now.isoformat(timespec="seconds"),
@@ -754,6 +756,28 @@ class ThreatBoard:
         await self._announce_high(items)
         log.info("Threat Board sweep: %s items, %s open (%s actively exploited)", len(items), open_count, counts["kev"])
         return {"items": len(items), "open": open_count, "counts": counts, "feeds": summary["feeds"]}
+
+    def _track_since(self, items: list[dict]) -> None:
+        """Date each item's current version was first seen (the dashboard's UPDATED column).
+        Versions already there on the first run get today's date marked "base" (on or before)."""
+        today = datetime.now(timezone.utc).date().isoformat()
+        first, changed = not self.since, False
+        for it in items:
+            v = it.get("version")
+            if not v:
+                continue
+            old = rec = self.since.get(it["key"])
+            if not old or old.get("v") != v:
+                rec = {"v": v, "at": today}
+                if first or not old:  # not an update we watched happen: "on or before"
+                    rec["base"] = True
+                self.since[it["key"]] = rec
+                changed = True
+            it["since"] = rec["at"]
+            if rec.get("base"):
+                it["since_base"] = True
+        if changed:
+            self._save("since.json", self.since)
 
     async def _announce_high(self, items: list[dict]) -> None:
         """One alert per sweep for high/critical CVEs never announced before (actively
@@ -790,7 +814,7 @@ class ThreatBoard:
     def _slim(i: dict) -> dict:
         keep = ("key", "name", "cat", "group", "room", "version", "src", "status", "cves", "more",
                 "note", "best_effort", "model", "confirmed", "latest", "lead", "eol", "manual", "find", "settable",
-                "confirmable", "conf_at", "xids", "accepted", "watch")
+                "confirmable", "conf_at", "xids", "accepted", "watch", "since", "since_base")
         out = {k: i[k] for k in keep if i.get(k) not in (None, "", [], False)}
         out["short"] = _short(i["name"])
         return out
