@@ -240,3 +240,37 @@ the KB number. If HA doesn't report the full build, SET VERSION asks for it (Set
 **0.4.11:** Windows version reads "Windows 11 · 26300.10251"; the release (e.g. 26H2) is in the row's hover note.
 
 **0.4.12:** Each item carries `since`, the date its current version was first seen (the dashboard's UPDATED column). Versions already present on the first sweep, and newly found devices, are marked `since_base` ("on or before"). Stored in `/data/threat_board/since.json`.
+
+## Device inventory (0.5.0)
+Keeps a live list of every connected device in `sensor.device_inventory` (summary),
+`sensor.device_inventory_1..n` (the devices), `sensor.device_inventory_live` (rates, only while a
+dashboard asks for them) and `sensor.device_inventory_detail` (one device's last hour).
+
+**UniFi login.** In the UniFi console open People > Create New > Create New User, tick Admin, choose
+local access only, and give it **View Only** for Network. Put the console's address, the username and
+the password in this app's Configuration tab and restart the app. Without a login the inventory shows
+only what Home Assistant knows: no addresses, connections or traffic.
+
+- After signing in the app only sends read requests. A wrong password is retried every 5 minutes, not
+  constantly, so it can't lock the console.
+- The console's self-signed certificate is remembered on first contact. If it ever changes, the app
+  stops before sending the password and the dashboard asks an admin to accept the new one.
+
+**Your own names and categories** go in `device_inventory_file` (default
+`dashboards/device_inventory.yaml`), re-read on every pass:
+
+```yaml
+vlans:
+  - {id: 1, name: 'Main', net: '192.0.2.0/24'}
+rules:                       # category by name (regular expression)
+  - {cat: tv, match: 'TV'}
+generic_names: ['iPhone']    # too vague; shown as numbered contacts
+devices:
+  '00:00:5e:00:53:01': {name: 'Den TV', room: 'Den', also: ['00:00:5e:00:53:02']}
+manual:                      # things nothing reports
+  - {name: 'Front lock', area: 'Entry', connection: matter, parent: home, cats: [matter]}
+```
+
+Offline devices are kept for 30 days. The dashboard sends requests as `device_inventory_action` events
+(`watch`, `detail`, `rename`, `set_version`, `trust_cert`); Home Assistant only lets admins fire events.
+These sensors change often, so exclude `sensor.device_inventory*` from the recorder.

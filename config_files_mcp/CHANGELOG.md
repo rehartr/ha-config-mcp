@@ -2,6 +2,18 @@
 
 Newest first. Home Assistant shows this file in the app's Update dialog.
 
+## 0.5.0 (Dec 21 2026)
+- New: live device inventory. Merges Home Assistant's devices with your UniFi
+  console and keeps `sensor.device_inventory*` up to date for a dashboard:
+  name, room, IP and MAC address, firmware, what each device is connected to
+  and how much traffic it carries. Joins, departures and moves are logged.
+- New options `unifi_host`, `unifi_username` and `unifi_password`. Use a local,
+  view-only UniFi login. The app only reads from UniFi, and remembers the
+  console's certificate so the password can't go to anything else.
+- Rates refresh every 5 seconds while the dashboard is open, once a minute
+  otherwise.
+- The app works as before if you leave the new options empty.
+
 ## 0.4.12 (Dec 20 2026)
 - Threat Board: records the date each device's version was first seen
   (kept in the app's data folder), so the board can show an UPDATED column.

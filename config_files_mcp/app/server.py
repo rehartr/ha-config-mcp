@@ -24,6 +24,7 @@ from mcp.types import ToolAnnotations
 
 from auth import SCOPE, PasswordOAuthProvider
 from files import DEFAULT_DENY_PATTERNS, PolicyError, Sandbox
+from inventory import Inventory
 from tb_engine import ThreatBoard
 from writes import DEFAULT_BACKUP_DIR, DEFAULT_WRITE_DIRS, DEFAULT_WRITE_EXTENSIONS, Writer
 
@@ -82,6 +83,13 @@ def load_settings() -> dict:
         "tb_interval_hours": opts.get("threat_board_interval_hours") or 6,
         "tb_nvd_api_key": opts.get("threat_board_nvd_api_key") or "",
         "tb_inventory_file": opts.get("threat_board_inventory_file") or "dashboards/threat_board_inventory.yaml",
+        # Device inventory (live network map), added in 0.5.0
+        "inv_enabled": opts.get("device_inventory_enabled", True) is not False,
+        "inv_file": opts.get("device_inventory_file") or "dashboards/device_inventory.yaml",
+        "unifi_host": pick("unifi_host", "UNIFI_HOST", "") or "",
+        "unifi_username": pick("unifi_username", "UNIFI_USERNAME", "") or "",
+        "unifi_password": pick("unifi_password", "UNIFI_PASSWORD", "") or "",
+        "unifi_site": opts.get("unifi_site") or "default",
     }
 
 
@@ -133,7 +141,7 @@ def build(settings: dict):
         instructions=READ_INSTRUCTIONS
         + (WRITE_NOTE.format(dirs=", ".join(d + "/" for d in writer.write_dirs), backup=writer.backup_rel)
            if writer else READ_ONLY_NOTE),
-        version="0.4.8",
+        version="0.5.0",
         auth_server_provider=provider,
         auth=AuthSettings(
             issuer_url=public_url,
@@ -264,6 +272,11 @@ def main() -> None:
                          daemon=True).start()
         settings["_board"], settings["_board_loop"] = board, loop
         log.info("Threat Board on: sweep every %s h", settings["tb_interval_hours"])
+    if settings["inv_enabled"] and settings["supervisor_token"]:
+        # Own thread too: the inventory polls every few seconds while its page is open.
+        inv = Inventory(settings)
+        threading.Thread(target=lambda: asyncio.run(inv.run()), name="device_inventory", daemon=True).start()
+        log.info("Device inventory on%s", "" if inv.unifi.configured else " (no UniFi login set yet)")
     server, sandbox = build(settings)
     if settings["write_enabled"]:
         log.info("serving %s at %s/mcp; writes allowed in: %s", sandbox.root, settings["public_url"],

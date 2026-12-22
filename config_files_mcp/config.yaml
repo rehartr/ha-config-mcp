@@ -1,7 +1,7 @@
 name: Config Files MCP
-version: "0.4.12"
+version: "0.5.0"
 slug: config_files_mcp
-description: Lets Claude read files in /config through a remote MCP connector, and write YAML into a few allowed folders when you approve it. Deny list for secrets. Also runs the Threat Board vulnerability watch.
+description: Lets Claude read files in /config through a remote MCP connector, and write YAML into a few allowed folders when you approve it. Deny list for secrets. Also runs the Threat Board vulnerability watch and the live device inventory.
 url: https://github.com/rehartr/ha-config-mcp
 arch:
   - aarch64
@@ -57,6 +57,12 @@ options:
   threat_board_interval_hours: 6
   threat_board_nvd_api_key: ""
   threat_board_inventory_file: dashboards/threat_board_inventory.yaml
+  device_inventory_enabled: true
+  device_inventory_file: dashboards/device_inventory.yaml
+  unifi_host: ""
+  unifi_username: ""
+  unifi_password: ""
+  unifi_site: default
 schema:
   public_url: url
   password: password
@@ -76,3 +82,9 @@ schema:
   threat_board_interval_hours: int(1,48)?
   threat_board_nvd_api_key: password?
   threat_board_inventory_file: str?
+  device_inventory_enabled: bool?
+  device_inventory_file: str?
+  unifi_host: str?
+  unifi_username: str?
+  unifi_password: password?
+  unifi_site: str?
