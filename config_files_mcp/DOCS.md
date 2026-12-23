@@ -272,5 +272,12 @@ manual:                      # things nothing reports
 ```
 
 Offline devices are kept for 30 days. The dashboard sends requests as `device_inventory_action` events
-(`watch`, `detail`, `rename`, `set_version`, `trust_cert`); Home Assistant only lets admins fire events.
+(`watch`, `detail`, `rename`, `reclassify`, `remove`, `restore`, `set_version`, `trust_cert`); Home
+Assistant only lets admins fire events.
 These sensors change often, so exclude `sensor.device_inventory*` from the recorder.
+
+**Removing a device (0.6.0).** `remove` answers in `sensor.device_inventory_remove`. If anything uses the
+device, the answer is `confirm` with the list, and nothing has changed yet; sending the same request with
+that answer's token goes ahead. The app may then edit any YAML file that `configuration.yaml` includes
+(this is not limited to `write_dirs`, which only applies to Claude; `write_enabled: false` turns it off).
+It only ever takes the removed device out. The previous files are in the backup folder.

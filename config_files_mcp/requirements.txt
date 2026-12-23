@@ -3,3 +3,4 @@ uvicorn==0.56.0
 httpx==0.29.0
 PyYAML==6.0.4
 websockets==17.4
+tzdata==2026.6

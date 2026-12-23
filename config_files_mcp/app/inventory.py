@@ -10,6 +10,7 @@ Results go to HA as sensor.device_inventory* states. The dashboard sends back re
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
 import json
 import logging
@@ -18,11 +19,14 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import httpx
 import websockets
 import yaml
 
+import inv_refs
+from files import Sandbox
 from inv_unifi import Unifi, UnifiError, fingerprint
 
 log = logging.getLogger("config_files_mcp.inventory")
@@ -99,10 +103,12 @@ def build(devices: list[dict], areas: dict[str, str], cfg: dict, uni: dict, stor
     """Everything known right now, as the list the dashboard draws.
 
     uni = {"clients", "known", "devices"} from inv_unifi (all empty until the login works).
-    store = names / versions / contacts kept in the app's data folder (contacts are added here).
+    store = names / versions / categories / contacts / removed devices kept in the app's data folder
+    (contacts are added here).
     """
     ix = Index(devices, areas)
     per = {str(k).lower(): v or {} for k, v in (cfg.get("devices") or {}).items()}
+    removed = store.get("removed") or {}  # taken out on the dashboard: stays out, whoever sees it again
     generic = {str(n).lower() for n in cfg.get("generic_names") or []}
     rules = [(r["cat"], re.compile(r["match"], re.I)) for r in cfg.get("rules") or []]
     clients, known, udevs = uni.get("clients") or {}, uni.get("known") or {}, uni.get("devices") or {}
@@ -137,7 +143,10 @@ def build(devices: list[dict], areas: dict[str, str], cfg: dict, uni: dict, stor
         more, g = it.pop("more", False), it["g"]
         if g is None or more:  # by name; "more" adds to a category the device is in anyway
             g = (g or []) + [c for c, rx in rules if rx.search(it["n"]) and c not in (g or [])]
-        it["g"] = p.get("cats") or g or ([] if key.startswith("x") else [UNKNOWN_CAT])
+        own = store.get("cats", {}).get(key)  # picked on the dashboard
+        if own:
+            it["gs"] = 1
+        it["g"] = own or p.get("cats") or g or ([] if key.startswith("x") else [UNKNOWN_CAT])
         out.append(it)
         return it
 
@@ -181,7 +190,7 @@ def build(devices: list[dict], areas: dict[str, str], cfg: dict, uni: dict, stor
     contacts = store["contacts"]
     for m, c in sorted(macs.items()):
         p = per.get(m, {})
-        if m in udevs or p.get("skip"):
+        if m in udevs or m in removed or p.get("skip"):
             continue
         devs = [d for x in [m, *(p.get("also") or [])] for d in ix.by_mac.get(x, [])]
         own = sorted((d for d in devs if d.get("identifiers")), key=lambda d: "meross_lan" not in _doms(d))
@@ -242,7 +251,7 @@ def build(devices: list[dict], areas: dict[str, str], cfg: dict, uni: dict, stor
             key, base = f"pv{dom['hunterdouglas_powerview']}", {**base, "m": "—", "l": "rf", "p": "pv" if "pv" in hubs else "core", "g": ["rf"]}
         else:
             continue
-        if per.get(key, {}).get("skip"):
+        if key in removed or per.get(key, {}).get("skip"):
             continue
         raw = _dev_name(d)
         add(key, {"k": key, "n": named(key, raw, clean_name(raw)), **base}, [d])
@@ -254,6 +263,8 @@ def build(devices: list[dict], areas: dict[str, str], cfg: dict, uni: dict, stor
     # ---- hand-listed (nothing reports them to HA)
     for x in cfg.get("manual") or []:
         key = "x" + re.sub(r"[^a-z0-9]", "", x["name"].lower())
+        if key in removed:
+            continue
         devs = [d for r in x.get("link") or [] if (d := ix.by_ref.get(str(r).lower()))]
         add(key, {"k": key, "n": store["names"].get(key) or x["name"], "m": x.get("address", "—"), "f": "", "ip": "-", "s": None, "v": None,
                   "l": x.get("connection", "bt"), "p": x.get("parent"), "g": list(x.get("cats") or []), "md": x.get("model", "")}, devs)
@@ -269,9 +280,13 @@ class Inventory:
         self.root = Path(settings["root"])
         self.file = settings.get("inv_file") or "dashboards/device_inventory.yaml"
         self.board = settings.get("_board")
+        self.sandbox = Sandbox(self.root, settings.get("deny") or ["secrets.yaml", ".storage"], inv_refs.MAX_BYTES)
+        self.can_write = bool(settings.get("write_enabled", True))
+        self.backup_dir = settings.get("backup_dir") or ".config_files_mcp_backups"
         self.data = Path(settings["state_dir"]) / "inventory"
         self.data.mkdir(parents=True, exist_ok=True)
-        self.store = {"names": {}, "versions": {}, "contacts": {}, "raw": {}, "where": {}, "known": {}, "log": [], "pin": "",
+        self.store = {"names": {}, "versions": {}, "cats": {}, "removed": {}, "contacts": {}, "raw": {}, "where": {},
+                      "known": {}, "log": [], "pin": "",
                       **self._load()}
         self.unifi = Unifi(settings.get("unifi_host", ""), settings.get("unifi_username", ""), settings.get("unifi_password", ""),
                            settings.get("unifi_site", "default"), self.store["pin"], self._pin)
@@ -290,6 +305,7 @@ class Inventory:
         self._kick = asyncio.Event()
         self._lock = asyncio.Lock()
         self._dirty = False
+        self._removing = asyncio.Lock()
 
     # ------------------------------------------------------------ storage
     def _load(self) -> dict:
@@ -427,8 +443,9 @@ class Inventory:
     async def publish(self, force: bool = False) -> None:
         rows = [self.slim(i) for i in self.items]
         head = {"unifi": self.status, "vlans": [[v["id"], v["name"]] for v in self._cfg.get("vlans") or []],
-                "log": [[s, re.sub(r"[^a-z0-9]", "", k), t, at]
-                                                                     for s, k, t, at in self.store["log"][:12]]}
+                "log": [[s, re.sub(r"[^a-z0-9]", "", k), t, at] for s, k, t, at in self.store["log"][:12]],
+                "removed": [[re.sub(r"[^a-z0-9]", "", k), v["n"], v["at"]] for k, v in
+                            sorted(self.store["removed"].items(), key=lambda x: x[1]["at"], reverse=True)[:80]]}
         sig = json.dumps([rows, head], sort_keys=True)
         if sig == self._sig and not force:
             return
@@ -487,6 +504,8 @@ class Inventory:
                 log.info("New UniFi certificate accepted on the dashboard")
                 self._kick.set()
             return
+        if act == "restore":
+            return await self._restore(str(data.get("id", "")))
         it = next((i for i in self.items if i["id"] == str(data.get("id", ""))), None)
         if not it:
             return
@@ -505,6 +524,19 @@ class Inventory:
             await asyncio.sleep(1.5)
             await self.refresh_registry()
             self._kick.set()
+        elif act == "reclassify":
+            cats = data.get("cats")
+            if not isinstance(cats, list) or len(cats) > 8 or not all(isinstance(c, str) and re.fullmatch(r"[a-z]{2,12}", c) for c in cats):
+                return
+            if cats:
+                self.store["cats"][k] = list(dict.fromkeys(cats))
+            else:
+                self.store["cats"].pop(k, None)  # back to automatic
+            self.save()
+            self._kick.set()
+        elif act == "remove" and not it.get("hub"):  # everything else on the map hangs off a hub
+            async with self._removing:
+                await self._remove(it, str(data.get("req", ""))[:40], str(data.get("confirm", "")))
         elif act == "set_version" and it.get("fs"):
             ver = " ".join(str(data.get("version", "")).split())
             if not ver:
@@ -516,12 +548,153 @@ class Inventory:
             self.save()
             self._kick.set()
 
+    # ------------------------------------------------------------ removing a device
+    async def _where_used(self, it: dict) -> dict:
+        """Everything that uses this device. Raises if Home Assistant can't say."""
+        ents = [e for e in await self._call("config/entity_registry/list") if e.get("device_id") in it["h"]]
+        needles = [*it["h"], *(e["entity_id"] for e in ents), *(e["id"] for e in ents if e.get("id"))]
+        p = await asyncio.to_thread(inv_refs.plan, self.root, self.sandbox, needles, (self.file,), self.can_write)
+        # made in Home Assistant's own screens (or renamed there), so not found in the files
+        found = {(k, n.lower()) for k, n, *_ in p["edits"] + p["manual"]}
+        users: set[tuple[str, str]] = set()
+        for dev in it["h"]:
+            rel = await self._call("search/related", item_type="device", item_id=dev)
+            users |= {(kind, e) for kind in ("automation", "script", "scene", "group", "person") for e in rel.get(kind) or []}
+        for kind, e in sorted(users):
+            name = await self._name(e)
+            if (kind, name.lower()) not in found and (kind, e.split(".", 1)[-1]) not in found:
+                p["manual"].append([kind, name, "Home Assistant says it uses this device", ""])
+        rx = inv_refs.finder(needles) if needles else None
+        for d in [{"url_path": None, "title": "Overview", "mode": "storage"}, *await self._call("lovelace/dashboards/list")] if rx else []:
+            if d.get("mode") != "storage":
+                continue  # YAML dashboards were read as files
+            try:
+                page = await self._call("lovelace/config", url_path=d["url_path"])
+            except RuntimeError:
+                continue  # never edited: Home Assistant fills it by itself
+            if rx.search(json.dumps(page)):
+                p["manual"].append(["dashboard", d.get("title") or d["url_path"], "a dashboard shows it", ""])
+        p["entities"] = len(ents)
+        p["token"] = hashlib.sha256(json.dumps([it["k"], p["edits"], p["manual"], sorted((f, s) for f, (s, _) in p["files"].items())])
+                                    .encode()).hexdigest()[:16]
+        return p
+
+    async def _name(self, entity_id: str) -> str:
+        async with httpx.AsyncClient(timeout=30) as c:
+            r = await c.get(f"http://supervisor/core/api/states/{entity_id}", headers={"Authorization": f"Bearer {self.token}"})
+        return str((r.json().get("attributes") or {}).get("friendly_name") or entity_id) if r.status_code == 200 else entity_id
+
+    async def _post(self, path: str) -> dict | list:
+        async with httpx.AsyncClient(timeout=120) as c:
+            r = await c.post(f"http://supervisor/core/api/{path}", headers={"Authorization": f"Bearer {self.token}"}, json={})
+        if r.status_code >= 400:
+            raise RuntimeError(f"Home Assistant answered {r.status_code} to {path}")
+        return r.json()
+
+    async def _take_out(self, it: dict, p: dict) -> None:
+        """Edit the files, have Home Assistant check them, put them back if it objects."""
+        tz = ZoneInfo((await self._call("get_config"))["time_zone"])
+        now = datetime.now(tz)
+        note = f"# Revised: {now:%b} {now.day} {now.year}, {now:%I:%M %p %Z}. Astrometrics removed {it['n']}.\n".replace(", 0", ", ")
+        old = await asyncio.to_thread(inv_refs.apply, self.root, p["files"], self.backup_dir, note)
+        try:
+            res = await self._post("config/core/check_config")
+            if res.get("result") != "valid":
+                raise RuntimeError(f"Home Assistant's configuration check failed: {str(res.get('errors'))[:300]}")
+        except BaseException:
+            await asyncio.to_thread(inv_refs.undo, self.root, old)
+            raise
+
+    async def _drop_device(self, dev: str, forget: bool = True) -> bool:
+        """Delete a device from Home Assistant, or switch it off there if it can't be deleted
+        (still connected, or its integration doesn't allow it). True = deleted."""
+        if forget:
+            try:
+                await self._call("config/device_registry/remove", device_id=dev)
+                return True
+            except RuntimeError as e:
+                log.info("Not deletable, disabling instead: %s", e)
+        await self._call("config/device_registry/update", device_id=dev, disabled_by="user")
+        return False
+
+    async def _remove(self, it: dict, req: str, confirm: str) -> None:
+        async def say(step: str, **more) -> None:
+            await self._state("sensor.device_inventory_remove", step, {"id": it["id"], "req": req, **more, "friendly_name": "Device inventory removal"})
+        try:
+            p = await self._where_used(it)
+        except Exception as e:
+            log.exception("Could not check where a device is used")
+            return await say("failed", text=f"Couldn't check where it is used, so nothing was changed. {str(e)[:200]}")
+        lists = {k: p[k][:30] for k in ("edits", "manual")} | {"more": sum(max(0, len(p[k]) - 30) for k in ("edits", "manual"))}
+        if (p["edits"] or p["manual"]) and confirm != p["token"]:
+            return await say("confirm", token=p["token"], entities=p["entities"], **lists)
+        if p["files"]:
+            try:
+                await self._take_out(it, p)
+            except Exception as e:
+                log.exception("Could not take a device out of the YAML files")
+                return await say("failed", text=f"Couldn't edit your files, so they are as they were and nothing was removed. {str(e)[:300]}")
+        k, gone, off, bad = it["k"], 0, [], []
+        devs = [d for d in self.reg if d["id"] in it["h"]]
+        per = {str(m).lower(): v or {} for m, v in (self._cfg.get("devices") or {}).items()}
+        # remembered first, so it stays out even if Home Assistant adds it again meanwhile
+        rec = self.store["removed"][k] = {
+            "n": it["n"], "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "off": off,
+            "macs": [m for m in (k, *map(str.lower, per.get(k, {}).get("also") or [])) if ":" in m],
+            "ids": sorted({f"{i[0]}|{i[1]}" for d in devs for i in d.get("identifiers") or [] if len(i) > 1})}
+        self.save()
+        for d in devs:
+            try:
+                if await self._drop_device(d["id"]):
+                    gone += 1
+                else:
+                    off.append(d["id"])
+            except Exception as e:
+                log.warning("Could not remove or disable a device: %s", e)
+                bad.append(str(e)[:120])
+        self.store["removed"][k] = rec
+        self.save()
+        for kind in sorted(p["kinds"]):
+            try:
+                await self._post(f"services/{kind}/reload")
+            except Exception as e:
+                log.warning("Reload of %s failed: %s", kind, e)
+                bad.append(f"{kind} needs a reload in Developer tools")
+        await self.refresh_registry()
+        self._kick.set()
+        await say("done", deleted=gone, disabled=len(off), files=sorted(p["files"]), problems=bad[:5], **lists)
+
+    async def _restore(self, i: str) -> None:
+        k = next((k for k in self.store["removed"] if re.sub(r"[^a-z0-9]", "", k) == i), None)
+        if not k:
+            return
+        rec = self.store["removed"].pop(k)
+        self.save()
+        for d in self.reg:
+            if d["id"] in rec["off"] and d.get("disabled_by") == "user":
+                await self._call("config/device_registry/update", device_id=d["id"], disabled_by=None)
+        await self.refresh_registry()
+        self._kick.set()
+
+    async def _keep_out(self) -> None:
+        """Integrations add a device again when it reconnects: switch those off."""
+        for rec in self.store["removed"].values():
+            for d in self.reg:
+                if d.get("disabled_by") or d["id"] in rec["off"]:
+                    continue
+                if any(c[0] == "mac" and str(c[1]).lower() in rec["macs"] for c in d.get("connections") or []) or \
+                        any(f"{x[0]}|{x[1]}" in rec["ids"] for x in d.get("identifiers") or [] if len(x) > 1):
+                    # disabled, not deleted: deleting could make its integration add it straight back
+                    await self._drop_device(d["id"], forget=False)
+                    rec["off"].append(d["id"])
+                    self.save()
+
     # ------------------------------------------------------------ loops
-    async def _call(self, kind: str):
+    async def _call(self, kind: str, **args):
         self._mid += 1
         fut = asyncio.get_running_loop().create_future()
         self._wait[self._mid] = fut
-        await self._ws.send(json.dumps({"id": self._mid, "type": kind}))
+        await self._ws.send(json.dumps({"id": self._mid, "type": kind, **args}))
         return await asyncio.wait_for(fut, 30)
 
     async def refresh_registry(self) -> None:
@@ -537,6 +710,8 @@ class Inventory:
         self._dirty = False
         try:
             await self.refresh_registry()
+            if not self._removing.locked():
+                await self._keep_out()
             self._kick.set()
         except Exception as e:
             log.warning("Could not re-read the device registry: %s", e)
