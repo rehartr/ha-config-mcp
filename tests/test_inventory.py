@@ -314,3 +314,163 @@ def test_console_offline():
     t = time.monotonic()
     asyncio.run(go())
     assert time.monotonic() - t < 5
+
+
+# ---- reclassify, remove, restore
+
+LAMP_DEVS = ["d1", "d1a"]
+
+
+@pytest.fixture
+def ha(box, tmp_path, monkeypatch):
+    """The box with a pretend Home Assistant behind it."""
+    monkeypatch.setattr(inv.time, "time", lambda: NOW)
+    (tmp_path / "configuration.yaml").write_text("automation: !include_dir_merge_list automations/\nscene: !include scenes.yaml\n")
+    (tmp_path / "automations").mkdir()
+    box.reg = json.loads(json.dumps(REG))
+    box.calls, box.refuse, box.valid, box.ents = [], set(), "valid", []
+    box.related = {}
+
+    async def call(kind, **a):
+        box.calls.append((kind, a))
+        if kind == "config/entity_registry/list":
+            return box.ents
+        if kind == "search/related":
+            return box.related
+        if kind == "get_config":
+            return {"time_zone": "UTC"}
+        if kind == "lovelace/dashboards/list":
+            return []
+        if kind == "lovelace/config":
+            raise RuntimeError("config_not_found")
+        d = next((d for d in box.reg if d["id"] == a["device_id"]), None)
+        if kind == "config/device_registry/remove":
+            if a["device_id"] in box.refuse:
+                raise RuntimeError("rejected by integration")
+            box.reg.remove(d)
+        elif kind == "config/device_registry/update":
+            d["disabled_by"] = a["disabled_by"]
+
+    async def post(path):
+        box.calls.append((path, {}))
+        return {"result": box.valid, "errors": "bad"}
+
+    async def name(e):
+        return e
+
+    async def no():
+        pass
+    box._call, box._post, box._name, box.refresh_registry = call, post, name, no
+    return box
+
+
+def said(b):
+    return b.sent["sensor.device_inventory_remove"]
+
+
+def test_reclassify(ha):
+    async def go():
+        await ha.update()
+        i = "00005e005312"
+        await ha.handle({"action": "reclassify", "id": i, "cats": ["<b>"]})
+        assert ha.store["cats"] == {}
+        await ha.handle({"action": "reclassify", "id": i, "cats": ["tv", "media"]})
+        await ha.update()
+        it = next(x for x in ha.items if x["id"] == i)
+        assert it["g"] == ["tv", "media"] and it["gs"] == 1
+        await ha.handle({"action": "reclassify", "id": i, "cats": []})
+        await ha.update()
+        assert next(x for x in ha.items if x["id"] == i)["g"] == ["un"]
+    asyncio.run(go())
+
+
+def test_remove_unused_device_and_restore(ha):
+    async def go():
+        await ha.update()
+        i = next(x["id"] for x in ha.items if x["k"] == LAMP)
+        ha.refuse = {"d1a"}
+        await ha.handle({"action": "remove", "id": i, "req": "r1"})
+        step, a = said(ha)
+        assert (step, a["req"], a["deleted"], a["disabled"]) == ("done", "r1", 1, 1)
+        await ha.update()  # UniFi still sees it
+        assert LAMP in ha.now["clients"] and not any(x["k"] == LAMP for x in ha.items)
+        assert ha.sent["sensor.device_inventory"][1]["removed"][0][0] == i
+        # its integration adds it again: switched off, once
+        ha.reg.append({**json.loads(json.dumps(REG[0])), "id": "new"})
+        await ha._keep_out()
+        assert ha.reg[-1]["disabled_by"] == "user"
+        n = len(ha.calls)
+        await ha._keep_out()
+        assert len(ha.calls) == n
+        await ha.handle({"action": "restore", "id": i})
+        assert ha.reg[-1]["disabled_by"] is None and ha.store["removed"] == {}
+        await ha.update()
+        assert any(x["k"] == LAMP for x in ha.items)
+    asyncio.run(go())
+
+
+def test_remove_asks_again_when_it_is_used(ha, tmp_path):
+    f = tmp_path / "automations" / "a.yaml"
+    f.write_text(YAML)
+    ha.ents = [{"entity_id": "light.lamp", "device_id": "d1", "id": "e1"}]
+
+    async def go():
+        await ha.update()
+        i = next(x["id"] for x in ha.items if x["k"] == LAMP)
+        await ha.handle({"action": "remove", "id": i, "req": "r"})
+        step, a = said(ha)
+        assert step == "confirm" and a["entities"] == 1 and len(a["edits"]) == 3
+        assert f.read_text() == YAML and ha.store["removed"] == {} and len(ha.reg) == len(REG)
+        await ha.handle({"action": "remove", "id": i, "req": "r", "confirm": "wrong"})
+        assert said(ha)[0] == "confirm" and f.read_text() == YAML
+        # Home Assistant's check fails: files back, nothing removed
+        ha.valid = "invalid"
+        await ha.handle({"action": "remove", "id": i, "req": "r", "confirm": a["token"]})
+        assert said(ha)[0] == "failed" and f.read_text() == YAML and len(ha.reg) == len(REG)
+        ha.valid = "valid"
+        await ha.handle({"action": "remove", "id": i, "req": "r", "confirm": a["token"]})
+        assert said(ha)[0] == "done" and said(ha)[1]["files"] == ["automations/a.yaml"]
+        assert "light.lamp\n" not in f.read_text() and ("services/automation/reload", {}) in ha.calls
+        assert not any(d["id"] in LAMP_DEVS for d in ha.reg)
+        assert any(p.read_text() == YAML for p in (tmp_path / ".config_files_mcp_backups").rglob("a.yaml"))
+    asyncio.run(go())
+
+
+def test_remove_reports_uses_outside_the_files(ha):
+    ha.related = {"automation": ["automation.made_in_ui"], "area": ["x"]}
+
+    async def go():
+        await ha.update()
+        i = next(x["id"] for x in ha.items if x["k"] == LAMP)
+        await ha.handle({"action": "remove", "id": i})
+        assert said(ha)[0] == "confirm" and said(ha)[1]["manual"][0][1] == "automation.made_in_ui"
+        hub = next(x["id"] for x in ha.items if x.get("hub"))
+        ha.sent.clear()
+        await ha.handle({"action": "remove", "id": hub})
+        assert "sensor.device_inventory_remove" not in ha.sent
+    asyncio.run(go())
+
+
+YAML = """# ==========================
+# Lights
+# ==========================
+
+- alias: Evening
+  triggers:
+    - trigger: sun
+      event: sunset
+    - trigger: state
+      entity_id: light.lamp
+  actions:
+    # both lamps
+    - action: light.turn_on
+      target:
+        entity_id:
+          - light.lamp  # the tall one
+          - light.lamp_2
+    - choose:
+        - conditions: "{{ is_state('sun.sun', 'below_horizon') }}"
+          sequence:
+            - action: light.turn_off
+              target: {entity_id: light.lamp}
+"""

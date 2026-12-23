@@ -2,6 +2,22 @@
 
 Newest first. Home Assistant shows this file in the app's Update dialog.
 
+## 0.6.0 (Dec 23 2026)
+- Device inventory: devices can be reclassified from the dashboard, for
+  example from Unidentified to TVs. "Automatic" undoes it.
+- Device inventory: devices can be permanently removed from Home Assistant.
+  The app first looks for automations, scripts, scenes, groups, the HomeKit
+  bridge and dashboards that use the device. If there are any, it changes
+  nothing until you confirm a second time.
+- On that second yes it also takes the device out of your YAML files where
+  that is safe (lists, actions, triggers, scene and HomeKit entries), keeps a
+  backup, runs Home Assistant's configuration check and reloads what changed.
+  If the check fails, the files are put back and nothing is removed.
+  Conditions, templates and dashboards are listed for you to change yourself.
+- A device Home Assistant won't delete (still connected, or its integration
+  doesn't allow it) is disabled instead. Removed devices stay out if they
+  come back, and can be restored from the dashboard.
+
 ## 0.5.0 (Dec 21 2026)
 - New: live device inventory. Merges Home Assistant's devices with your UniFi
   console and keeps `sensor.device_inventory*` up to date for a dashboard:
