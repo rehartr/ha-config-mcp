@@ -17,6 +17,7 @@ Version 0.3.0 added the **Threat Board** vulnerability watch (see below). Set
 | `search_files` | Find a string or regex across files (default `*.yaml`) | Always allow |
 | `file_info` | Size, type and modified time | Always allow |
 | `write_file` | Create or replace a YAML file in an allowed folder | **Needs approval** |
+| `install_from_github` | Copy YAML files from your own GitHub repository into an allowed folder | **Needs approval** |
 | `check_config` | Run Home Assistant's config check (no reload, no restart) | Always allow |
 
 ## How writing works
@@ -27,6 +28,12 @@ Version 0.3.0 added the **Threat Board** vulnerability watch (see below). Set
    you approve.
 3. Claude runs `check_config` and tells you whether to reload or restart. Claude can't restart
    Home Assistant; that stays with you.
+
+**From GitHub (0.7.0).** For files already in your repository (kept at `config/<path>`),
+`install_from_github` does step 2 for several files with one approval. Claude passes a
+short-lived download link per file, so the app needs no GitHub key. Links must be in the
+`github_owner` account, the file must match the checksum in the request, and everything is
+checked before the first file is written. An empty `github_owner` turns the tool off.
 
 The app enforces these limits itself:
 
@@ -117,7 +124,7 @@ repository (**Settings → Marketplace → Add from link**).
 Go to **Settings → Connectors → Add custom connector** in Claude, with the URL
 `https://abcd1234.ui.nabu.casa/api/config_files_mcp/mcp`. Leave the OAuth fields empty.
 Claude opens a sign-in page; enter the app password. Then, in the connector's tool
-permissions, set `write_file` to **Needs approval** and the other tools to **Always allow**.
+permissions, set `write_file` and `install_from_github` to **Needs approval** and the other tools to **Always allow**.
 
 You stay signed in: access tokens refresh automatically and the refresh token rolls forward
 on every use (it expires only after 90 days without use). Changing the app password signs

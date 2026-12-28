@@ -2,6 +2,15 @@
 
 Newest first. Home Assistant shows this file in the app's Update dialog.
 
+## 0.7.0 (Dec 28 2026)
+- New tool `install_from_github`: copies YAML files from your own GitHub
+  repository into `packages/`, `automations/` or `dashboards/`, several at once,
+  after you approve. No GitHub key is stored in Home Assistant.
+- Same limits as `write_file`: allowed folders only, YAML only, backup first,
+  nothing deleted. Every file is checked before the first one is written.
+- New option `github_owner`: the only GitHub account files can come from. Leave
+  it empty to turn the tool off.
+
 ## 0.6.0 (Dec 23 2026)
 - Device inventory: devices can be reclassified from the dashboard, for
   example from Unidentified to TVs. "Automatic" undoes it.

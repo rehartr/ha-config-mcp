@@ -114,31 +114,39 @@ class Writer:
 
     # ---------- operations ----------
 
-    def write(self, user_path: str, content: str, overwrite: bool, expected_sha256: str | None) -> dict:
+    def relative(self, user_path: str) -> str:
+        """The path relative to /config, if writing there is allowed."""
+        return self._check_target(user_path)[1].as_posix()
+
+    def check(self, user_path: str, content: str, overwrite: bool, expected_sha256: str | None):
+        """Every rule a write must pass, without writing. Returns (target, rel, data, old content or None)."""
         target, rel = self._check_target(user_path)
         data = content.encode("utf-8")
         if len(data) > MAX_WRITE_BYTES:
             raise PolicyError(f"Content is {len(data)} bytes, over the {MAX_WRITE_BYTES}-byte write limit.")
         self._check_yaml(content)
+        if not target.exists():
+            return target, rel, data, None
+        old = target.read_bytes()
+        current = sha256_bytes(old)
+        if not overwrite:
+            raise PolicyError(
+                f"'{rel}' already exists. To replace it, call again with overwrite=true and "
+                f"expected_sha256='{current}' (its current hash) after reviewing it."
+            )
+        if not expected_sha256 or expected_sha256.strip().lower() != current:
+            raise PolicyError(
+                f"'{rel}' has changed since it was read (sha256 is now {current}). "
+                "Read it again before replacing it."
+            )
+        return target, rel, data, old
 
-        backup = None
-        existed = target.exists()
-        if existed:
-            old = target.read_bytes()
-            current = sha256_bytes(old)
-            if not overwrite:
-                raise PolicyError(
-                    f"'{rel}' already exists. To replace it, call again with overwrite=true and "
-                    f"expected_sha256='{current}' (its current hash) after reviewing it."
-                )
-            if not expected_sha256 or expected_sha256.strip().lower() != current:
-                raise PolicyError(
-                    f"'{rel}' has changed since it was read (sha256 is now {current}). "
-                    "Read it again before replacing it."
-                )
-            if old == data:
-                return {"path": rel.as_posix(), "status": "unchanged", "bytes": len(data), "sha256": current}
-            backup = self._backup(rel, old)
+    def write(self, user_path: str, content: str, overwrite: bool, expected_sha256: str | None) -> dict:
+        target, rel, data, old = self.check(user_path, content, overwrite, expected_sha256)
+        existed = old is not None
+        if existed and old == data:
+            return {"path": rel.as_posix(), "status": "unchanged", "bytes": len(data), "sha256": sha256_bytes(old)}
+        backup = self._backup(rel, old) if existed else None
 
         target.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(prefix=".cfmcp-", dir=target.parent)

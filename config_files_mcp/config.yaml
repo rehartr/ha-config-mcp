@@ -1,5 +1,5 @@
 name: Config Files MCP
-version: "0.6.0"
+version: "0.7.0"
 slug: config_files_mcp
 description: Lets Claude read files in /config through a remote MCP connector, and write YAML into a few allowed folders when you approve it. Deny list for secrets. Also runs the Threat Board vulnerability watch and the live device inventory.
 url: https://github.com/rehartr/ha-config-mcp
@@ -53,6 +53,7 @@ options:
     - .yaml
     - .yml
   backup_dir: .config_files_mcp_backups
+  github_owner: rehartr
   threat_board_enabled: true
   threat_board_interval_hours: 6
   threat_board_nvd_api_key: ""
@@ -78,6 +79,7 @@ schema:
   write_extensions:
     - str?
   backup_dir: str?
+  github_owner: str?
   threat_board_enabled: bool?
   threat_board_interval_hours: int(1,48)?
   threat_board_nvd_api_key: password?
