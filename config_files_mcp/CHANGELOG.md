@@ -2,6 +2,11 @@
 
 Newest first. Home Assistant shows this file in the app's Update dialog.
 
+## 0.7.1 (Dec 28 2026)
+- Device inventory: Matter devices paired with Home Assistant are found
+  automatically, with their name, room and firmware. Before, they had to be
+  listed by hand. One that is linked to a hand-listed entry shows once.
+
 ## 0.7.0 (Dec 28 2026)
 - New tool `install_from_github`: copies YAML files from your own GitHub
   repository into `packages/`, `automations/` or `dashboards/`, several at once,
