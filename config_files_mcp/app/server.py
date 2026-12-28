@@ -21,9 +21,11 @@ from starlette.responses import JSONResponse, Response
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
+from pydantic import BaseModel, Field
 
 from auth import SCOPE, PasswordOAuthProvider
 from files import DEFAULT_DENY_PATTERNS, PolicyError, Sandbox
+from github_install import install as github_install
 from inventory import Inventory
 from tb_engine import ThreatBoard
 from writes import DEFAULT_BACKUP_DIR, DEFAULT_WRITE_DIRS, DEFAULT_WRITE_EXTENSIONS, Writer
@@ -77,6 +79,7 @@ def load_settings() -> dict:
         "write_dirs": write_dirs,
         "write_extensions": write_exts,
         "backup_dir": pick("backup_dir", "BACKUP_DIR", DEFAULT_BACKUP_DIR),
+        "github_owner": (opts.get("github_owner") or os.environ.get("GITHUB_OWNER", "")).strip(),
         "supervisor_token": os.environ.get("SUPERVISOR_TOKEN", ""),
         # Threat Board (vulnerability watch), added in 0.3.0
         "tb_enabled": opts.get("threat_board_enabled", True) is not False,
@@ -108,11 +111,22 @@ Before calling it, show the user the full file and the target path in the conver
 get their explicit yes; the user also approves each write_file call in Claude's prompt.
 To replace an existing file, read it first and pass overwrite=true with the sha256 that
 read_file returned. The old version is kept under {backup}/. Nothing can be deleted.
+install_from_github does the same for files already in the owner's GitHub repository
+(at config/<path>), without resending their content. Use it for large files.
 After writing, run check_config and tell the user whether a reload or restart is needed;
 never restart Home Assistant yourself."""
 
+
+class GitHubFile(BaseModel):
+    path: str = Field(description="Where it goes, relative to /config. In the repository it must be at config/<path>.")
+    url: str = Field(description="Short-lived raw.githubusercontent.com link (download_url from GitHub's contents API).")
+    sha256: str = Field(description="sha256 of the file in the repository.")
+    replaces_sha256: str = Field("", description="For an existing file: its current sha256 from read_file. Empty = new file.")
+
+
 RO = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False)
+INSTALL = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True)
 CHECK = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 
 
@@ -210,6 +224,24 @@ def build(settings: dict):
             else:
                 log.warning("write_file %s refused: %s", path, result["error"])
             return result
+
+        if settings["github_owner"]:
+            @server.tool(annotations=INSTALL)
+            async def install_from_github(files: list[GitHubFile]) -> dict:
+                """Copy YAML files from the owner's GitHub repository into allowed /config folders.
+
+                Only call this after the user has seen the files (or their diff) and target paths and
+                said yes. All files are downloaded and checked first; if any check fails, nothing is
+                written. The previous versions are backed up."""
+                try:
+                    result = await github_install(writer, settings["github_owner"], [f.model_dump() for f in files])
+                except PolicyError as e:
+                    result = {"error": str(e)}
+                if "error" in result:
+                    log.warning("install_from_github refused: %s", result["error"])
+                for f in result.get("files", result.get("written_before_stop", [])):
+                    log.info("install_from_github %s: %s from %s", f["path"], f["status"], f["source"])
+                return result
 
         @server.tool(annotations=CHECK)
         async def check_config() -> dict:
