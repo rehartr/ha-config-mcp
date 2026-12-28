@@ -231,8 +231,13 @@ def build(devices: list[dict], areas: dict[str, str], cfg: dict, uni: dict, stor
             it["g"] = [NETWORK_CAT]
         add(m, it, own + plain)
 
-    # ---- Zigbee, Z-Wave and shades: known to HA only
+    # ---- Zigbee, Z-Wave, shades and Matter: known to HA only
+    manual = cfg.get("manual") or []
     hubs = set(ids.values())
+    matter_hub = next((x["hub"] for x in manual if x.get("hub") and x.get("connection") == "matter"), "core")
+    # listed already, by its network address or by hand
+    listed = {i for it in out for i in it["h"]} | \
+        {d["id"] for x in manual for r in x.get("link") or [] if (d := ix.by_ref.get(str(r).lower()))}
     zw_hub = None
     for d in ix.devices:
         dom = _doms(d)
@@ -249,6 +254,14 @@ def build(devices: list[dict], areas: dict[str, str], cfg: dict, uni: dict, stor
                 zw_hub = key
         elif "hunterdouglas_powerview" in dom and not d.get("connections"):
             key, base = f"pv{dom['hunterdouglas_powerview']}", {**base, "m": "—", "l": "rf", "p": "pv" if "pv" in hubs else "core", "g": ["rf"]}
+        elif "matter" in dom and d["id"] not in listed:
+            # deviceid_<fabric>-<node>-MatterNodeDevice, or an endpoint number for a device behind a Matter bridge
+            node = next((m for i in d["identifiers"] if i[0] == "matter"
+                         and (m := re.match(r"deviceid_[0-9a-f]+-([0-9a-f]+)-(\w+)$", str(i[1]), re.I))), None)
+            if not node:
+                continue
+            n, end = int(node[1], 16), node[2] if node[2].isdigit() else ""
+            key, base = f"mt{n}" + (f"e{end}" if end else ""), {**base, "m": f"Node {n}", "l": "matter", "p": matter_hub, "g": ["matter"], "more": True}
         else:
             continue
         if key in removed or per.get(key, {}).get("skip"):
@@ -261,7 +274,7 @@ def build(devices: list[dict], areas: dict[str, str], cfg: dict, uni: dict, stor
                 it["p"] = "ha" if "ha" in hubs else "core"
 
     # ---- hand-listed (nothing reports them to HA)
-    for x in cfg.get("manual") or []:
+    for x in manual:
         key = "x" + re.sub(r"[^a-z0-9]", "", x["name"].lower())
         if key in removed:
             continue

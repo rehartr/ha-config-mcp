@@ -95,6 +95,19 @@ def test_names_categories_and_firmware():
     assert r["xmatter"]["hub"] == "home" and r["xfrontlock"]["p"] == "home"
 
 
+def test_matter_devices_are_found():
+    node = lambda n, end="MatterNodeDevice": ("matter", f"deviceid_00AA-{n:016X}-{end}")  # noqa: E731
+    regs = [reg("m1", "LWR", [node(18), ("matter", "serial_x")], name_by_user="Den Lamp Sensor", area_id="den", sw_version="1.0"),
+            reg("m2", "Bridged bulb", [node(5, "3")]), reg("m3", "Lock", [node(6)]), reg("m4", "Odd", [("matter", "serial_y")])]
+    cfg = {**CFG, "manual": [{**CFG["manual"][0], "link": ["matter|Lock"]}, CFG["manual"][1]]}
+    go = lambda c: {i["k"]: i for i in inv.build(regs, AREAS, c, console(), store(), NOW)}  # noqa: E731
+    r = go(cfg)
+    assert (r["mt18"]["n"], r["mt18"]["p"], r["mt18"]["l"], r["mt18"]["a"], r["mt18"]["f"]) == ("Den Lamp Sensor", "home", "matter", "Den", "1.0")
+    assert r["mt18"]["g"] == ["matter", "env"] and r["mt18"]["h"] == ["m1"]
+    assert "mt5e3" in r and "mt6" not in r and r["xfrontlock"]["h"] == ["m3"]  # linked by hand: listed once
+    assert go({**CFG, "manual": []})["mt6"]["p"] == "core"
+
+
 def test_offline_kept_30_days():
     r = run()
     assert r[GONE]["off"] and r[GONE]["n"] == "Old tablet"
